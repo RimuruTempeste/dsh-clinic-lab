@@ -1,0 +1,218 @@
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { existsSync } from 'node:fs'
+import paths from './runtime/paths.cjs'
+import speech from './plugin/lib/speech.cjs'
+import cua from './plugin/lib/cua.cjs'
+import isolatedCUA from './plugin/lib/isolated.cjs'
+import controls from './plugin/lib/controls.cjs'
+
+export const name = 'clinic-lab'
+export const inject = ['commands', 'agents', 'tools', 'llm']
+export function apply(ctx) {
+  let child,
+    owner,
+    service,
+    question,
+    serial = 0
+  function release() {
+    question?.answer(null)
+    service?.stop()
+    service = null
+  }
+  const pending = new Map()
+  function abort() {
+    release()
+    for (const c of pending.values()) c.abort()
+    pending.clear()
+  }
+  function dispose() {
+    abort()
+    if (child && !child.killed) child.kill()
+    child = null
+    owner = null
+  }
+  ctx.effect(() => dispose)
+  ctx.commands.register({
+    definitionId: 'dsh-plugin-clinic-lab',
+    name: 'clinic',
+    description: '打开门诊听记 · 眼科仿真工作站与病历悬浮窗',
+    async handler({ agent, rawInput }) {
+      if (rawInput?.trim())
+        return { kind: 'error', text: '请直接输入 /clinic，模拟问诊内容请在本地浮窗内录入。' }
+      if (child) {
+        if (owner !== agent) return { kind: 'error', text: '其他会话正在使用门诊听记，请先结束当前仿真。' }
+        child.stdin.write('{"event":"show"}\n')
+        return { kind: 'success', text: '已唤起门诊听记。' }
+      }
+      if (!paths.ready() || !existsSync(paths.entry))
+        return { kind: 'error', text: '请检查试用包是否完整解压。使用源码时请先执行 npm run setup。' }
+      try {
+        const proc = spawn(paths.electron, [paths.entry, '--clinic-dsh'], {
+          env: paths.env(),
+          stdio: ['pipe', 'pipe', 'ignore'],
+          windowsHide: true,
+        })
+        child = proc
+        owner = agent
+        const route = agent.model?.current?.() || agent.options || {}
+        const model = route.provider && route.model ? { provider: route.provider, model: route.model } : null
+        const send = (obj) => {
+          if (child === proc && proc.stdin.writable) proc.stdin.write(JSON.stringify(obj) + '\n')
+        }
+        const askSession = (message, labels) =>
+          new Promise((resolve) => {
+            const label = labels.find((v) => ['本会话允许', 'Allow for this session'].includes(v))
+            if (!label || question || child !== proc || !/(?:electron|cliniclab|门诊听记)/i.test(message))
+              return resolve(null)
+            const key = ++serial
+            question = {
+              key,
+              answer: (yes) => {
+                question = null
+                resolve(yes === true ? label : null)
+              },
+            }
+            send({ event: 'access', key, message })
+          })
+        const connection = () => (service ??= isolatedCUA.isolated(askSession))
+        proc.stdin.on('error', () => {})
+        const ready = await new Promise((resolve) => {
+          const timer = setTimeout(() => resolve(false), 18000)
+          function finish(result) {
+            clearTimeout(timer)
+            resolve(result)
+          }
+          function stop() {
+            if (child === proc) {
+              abort()
+              child = null
+              owner = null
+            }
+            finish(false)
+          }
+          proc.once('error', stop)
+          proc.once('exit', stop)
+          createInterface({ input: proc.stdout }).on('line', async (line) => {
+            if (!line.startsWith('CLINICLAB:') || child !== proc) return
+            let q
+            try {
+              q = JSON.parse(line.slice(10))
+            } catch {
+              return
+            }
+            if (q.action === 'accessAnswer') {
+              if (question && q.key === question.key) question.answer(q.approved)
+              return
+            }
+            if (q.action === 'releaseCUA') {
+              release()
+              return
+            }
+            if (q.action === 'hello') {
+              send({
+                event: 'connected',
+                model,
+                speech: localSpeech(ctx)?.preparation.phase || null,
+                cua: !!isolatedCUA.launcher() && !!ctx.get('tools')?.get('cua_run_code', agent),
+              })
+              return
+            }
+            if (q.action === 'ready') {
+              finish(true)
+              return
+            }
+            if (q.action === 'cancel') {
+              abort()
+              return
+            }
+            const controller = new AbortController()
+            pending.set(q.id, controller)
+            const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(90000)])
+            try {
+              if (q.action === 'asr') {
+                const provider = localSpeech(ctx)
+                if (!provider || !['ready', 'standby'].includes(provider.preparation.phase))
+                  throw Error('DSH 本地语音未就绪，请在「语音输入」准备 SenseVoice 或选择助手本地模式。')
+                const stt = ctx.get('speechToText'),
+                  audio = Buffer.from(q.audio, 'base64')
+                if (audio.length > 1300000) throw Error('语音分段过长。')
+                const spec = stt.resolve({ providerId: 'sensevoice-local', language: 'zh', audio })
+                if (spec.provider.info.location !== 'host-local') throw Error('只允许本地转写。')
+                const value = await stt.transcribe(spec, signal)
+                send({ id: q.id, value: value.text })
+              } else if (q.action === 'cua') {
+                const { visit, key, before, after } = q
+                if (
+                  !/^DEMO-00[123]$/.test(visit) ||
+                  !Object.hasOwn(controls.labels, key) ||
+                  typeof before !== 'string' ||
+                  !(after === null || typeof after === 'string') ||
+                  (before && after) ||
+                  [before, after].some((v) => v?.length > 3000)
+                )
+                  throw Error('非预期的仿真字段。')
+                const ok = await cua.viaHarness(
+                  ctx,
+                  agent,
+                  { pid: proc.pid, os: process.platform, visit, name: controls.labels[key], before, after },
+                  signal,
+                  connection,
+                )
+                send({ id: q.id, value: ok })
+              } else if (q.action === 'model') {
+                if (!model || !ctx.get('llm')) throw Error('当前 DSH 会话未提供模型。')
+                if (typeof q.text !== 'string' || !q.text.trim() || q.text.length > 18000)
+                  throw Error('模型整理限 1–18000 字。')
+                let output = ''
+                for await (const chunk of ctx.get('llm').stream({
+                  ...model,
+                  signal,
+                  messages: [{ role: 'user', content: [{ type: 'text', text: speech.buildPrompt(q.text) }] }],
+                })) {
+                  if (chunk.type === 'text-delta') output += chunk.text
+                  if (chunk.type === 'error' || output.length > 40000)
+                    throw Error('模型返回异常，请使用本地草稿。')
+                }
+                if (!output) throw Error('模型没有返回文字，已保留本地结果。')
+                send({ id: q.id, value: speech.normalizeModel(output, q.text) })
+              }
+            } catch (err) {
+              send({
+                id: q.id,
+                error:
+                  q.action === 'model'
+                    ? '模型整理失败，保留本地草稿。请检查 DSH 模型与网络。'
+                    : String(err.message).slice(0, 180),
+              })
+            } finally {
+              pending.delete(q.id)
+            }
+          })
+        })
+        if (!ready) {
+          if (child === proc) dispose()
+          return {
+            kind: 'error',
+            text: '浮窗启动失败，检查是否已有独立窗口运行，或运行 npm start 查看详情。',
+          }
+        }
+        return { kind: 'success', text: '门诊听记已打开。只处理模拟资料，核对门诊号并确认后才会填写。' }
+      } catch (e) {
+        dispose()
+        return { kind: 'error', text: '门诊听记启动失败，请检查运行环境。' }
+      }
+    },
+  })
+}
+
+function localSpeech(ctx) {
+  try {
+    return ctx
+      .get('speechToText')
+      ?.snapshot()
+      .providers.find((p) => p.id === 'sensevoice-local' && p.location === 'host-local')
+  } catch {
+    return null
+  }
+}

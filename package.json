@@ -1,0 +1,26 @@
+{
+  "name": "dsh-plugin-clinic-lab",
+  "version": "0.1.0",
+  "description": "门诊听记 · 眼科仿真。用 /clinic 打开工作站和悬浮助手，试听、审阅、确认后逐栏填写。",
+  "private": true,
+  "icon": "./icon.svg",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./icon": "./icon.svg"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "setup": "node runtime/setup.cjs",
+    "start": "node runtime/start.cjs",
+    "test": "node --test tests/*.test.cjs"
+  }
+}

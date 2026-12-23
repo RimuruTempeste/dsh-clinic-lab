@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>门诊听记 · 仿真助手</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self'; media-src blob:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <div id="mini" hidden>
+      <img src="../../icon.svg" /><strong id="miniText">门诊听记</strong><span id="miniTime">00:00</span
+      ><button id="expand">展开</button>
+    </div>
+    <div id="shell">
+      <header>
+        <img src="../../icon.svg" width="28" /><b>门诊听记</b><span class="tag" id="host">本地仿真</span
+        ><i></i>
+        <button id="settings" title="填写和语音设置" data-icon="settings"></button>
+        <button id="pin" class="on" title="取消置顶" data-icon="pin"></button>
+        <button id="fold" title="收起为小窗" data-icon="fold"></button>
+        <button id="quit" title="结束仿真" data-icon="close"></button>
+      </header>
+      <div class="capture">
+        <div class="pair"><span id="pid">核对工作站…</span><button id="new">新接诊</button></div>
+        <div class="meter">
+          <time id="time">00:00</time><canvas id="wave" width="480" height="92"></canvas>
+        </div>
+        <div class="bar">
+          <button id="record" data-icon="mic">开始录音</button><button id="pause" hidden>暂停</button
+          ><button id="upload" data-icon="up">导入录音</button><button id="demo">载入示例</button>
+        </div>
+        <input type="file" id="audioFile" accept="audio/*,.wav,.m4a,.mp3,.webm" hidden />
+      </div>
+      <div id="request" hidden></div>
+      <div id="mismatch" role="alert" hidden></div>
+      <nav>
+        <button data-tab="draft" class="active">病历草稿 <small id="count">0/6</small></button
+        ><button data-tab="notes">问诊原文</button><button data-tab="books">参考书</button>
+      </nav>
+      <main>
+        <section id="draft">
+          <div class="subtitle">
+            <strong>待填字段</strong><i></i
+            ><label class="check"><input type="checkbox" id="ghost" />病历上预览</label>
+          </div>
+          <div id="fields"></div>
+          <div class="advice">
+            <div class="row"><b>核对提醒</b><i></i><button id="goRef">查参考书 ↗</button></div>
+            <div id="warnings"></div>
+          </div>
+          <div id="suggested"></div>
+        </section>
+        <section id="notes" hidden>
+          <div class="subtitle">
+            <strong>问诊记录</strong><i></i><button id="edit" class="link">编辑全文</button>
+          </div>
+          <div id="statement">点击片段可回听，点说话人可更正身份。请核对分组。</div>
+          <div id="turns"></div>
+          <textarea
+            id="script"
+            hidden
+            placeholder="可直接粘贴已脱敏的模拟问诊，每行一句。&#10;患者：双眼视物不清三个半月了。&#10;医生：以前有什么病史？"
+            maxlength="36000"
+          ></textarea>
+          <div class="row">
+            <button class="outline" id="addLine">＋ 添加一句</button><i></i
+            ><button class="outline" id="ai">用 DSH 模型复核</button
+            ><button class="primary" hidden id="extract">生成草稿</button>
+          </div>
+          <p class="sub" id="voiceNote"></p>
+        </section>
+        <section id="books" hidden>
+          <div class="subtitle">
+            <strong>本地资料库</strong><i></i><button class="link" id="library">管理与导入</button>
+          </div>
+          <form class="row" id="lookup">
+            <input id="query" placeholder="输入症状或检查项目" maxlength="200" /><button class="primary">
+              检索
+            </button>
+          </form>
+          <p class="sub">引用与患者陈述分开展示，核对原文后可复制出处。</p>
+          <div id="hits"></div>
+        </section>
+      </main>
+      <footer>
+        <div class="row">
+          <span id="status" aria-live="polite">仅限模拟资料 · 确认前不写入</span><i></i
+          ><button class="link" id="undo" disabled>撤销填写</button>
+        </div>
+        <button id="fill" class="primary" disabled>确认填写</button>
+      </footer>
+    </div>
+    <dialog id="modal">
+      <div class="row">
+        <h3></h3>
+        <i></i><button id="dismiss" data-icon="close" title="关闭"></button>
+      </div>
+      <div id="detail"></div>
+      <div class="row" id="choices"></div>
+    </dialog>
+  </body>
+</html>

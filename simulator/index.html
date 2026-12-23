@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>眼科门诊医生工作站 · 仿真</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='4' fill='%2314558c'/%3E%3Cpath fill='white' d='M9 3h6v6h6v6h-6v6H9v-6H3V9h6z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="titlebar">
+      <svg class="brand" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 2h7v6.5H22v7h-6.5V22h-7v-6.5H2v-7h6.5z"/></svg>
+      <h1>门诊医生工作站</h1>
+      <span class="department">眼科门诊</span>
+      <span class="offline">本地仿真<span>　·　未连接医院</span></span>
+    </div>
+    <div class="toolbar">
+      <label class="patientLabel" for="patient">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7.5" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg>
+        <span>当前患者</span>
+      </label>
+      <select id="patient" aria-label="切换模拟患者">
+        <option value="DEMO-001">模拟甲　复诊</option>
+        <option value="DEMO-002">模拟乙　初诊</option>
+        <option value="DEMO-003">示例丙　已填示例</option>
+      </select>
+      <div class="tools">
+        <button id="save" title="暂存到当前窗口，关闭窗口后清除（Ctrl+S）">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h13l4 4v14H3V3zm3 0v7h9V3M7 21v-7h10v7"/></svg>暂存
+        </button>
+        <button id="reset" title="恢复当前模拟患者的初始病历">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9a9 9 0 1 1 .2 7M3 3.5V10h6.5"/></svg>重置
+        </button>
+        <button id="preview" title="模拟打印预览（Ctrl+P）">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8V3h12v5m-12 9H2V9h20v8h-4m-12-4h12v8H6zM18 11h1"/></svg>打印预览
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="viewport" aria-label="门诊病历编辑区">
+    <article id="record" class="paper">
+      <div class="paperHead">
+        <div class="hospital">示范市第一人民医院</div>
+        <h2>门诊病历</h2>
+        <span class="stamp">仿真专用</span>
+      </div>
+      <div class="meta">
+        <div class="nameRow">
+          <b>患者姓名</b><span id="name">模拟甲</span>
+          <b>性别</b><span id="gender">男</span>
+          <b>年龄</b><span id="age">24岁</span>
+          <b>婚否</b><span id="marriage">未婚</span>
+          <b>体重</b><span id="weight">65 kg</span>
+        </div>
+        <div class="visitRow">
+          <b>就诊科室</b><span>眼科门诊</span>
+          <b>就诊状态</b><span id="status">复诊</span>
+          <b>门诊号</b><span id="visitId">DEMO-001</span>
+        </div>
+        <div class="timeRow">
+          <b>就诊时间</b><span id="time">2026-10-12 08:03</span>
+          <b>发病日期</b><span id="onset"></span>
+          <b>病人去向</b><span id="disposition"></span>
+        </div>
+      </div>
+      <div class="fields">
+        <div><label for="chief">主　诉</label><textarea id="chief" rows="1" aria-label="主诉" spellcheck="false"></textarea></div>
+        <div><label for="present">现病史</label><textarea id="present" rows="2" aria-label="现病史" spellcheck="false"></textarea></div>
+        <div><label for="past">既往史</label><textarea id="past" rows="1" aria-label="既往史" spellcheck="false"></textarea></div>
+        <div><label for="allergy">过敏史</label><textarea id="allergy" rows="1" aria-label="过敏史" spellcheck="false"></textarea></div>
+        <div><label for="exam">体格检查</label><textarea id="exam" rows="3" aria-label="体格检查" spellcheck="false"></textarea></div>
+        <div><label for="tests">辅助检查结果</label><textarea id="tests" rows="2" aria-label="辅助检查结果" spellcheck="false"></textarea></div>
+        <div><label for="diagnosis">诊　断</label><textarea id="diagnosis" rows="1" aria-label="诊断" spellcheck="false"></textarea></div>
+        <div><label for="plan">处　置</label><textarea id="plan" rows="1" aria-label="处置" spellcheck="false"></textarea></div>
+      </div>
+      <section class="orders">
+        <div><b>【诊疗】</b><span id="services">未开立</span></div>
+        <div><b>【西成药处方】</b><span>未开立</span></div>
+        <div><b>备　注</b><span id="notes"></span></div>
+      </section>
+      <div class="signature">医师签名<span></span></div>
+      <div class="footnote">本页为虚构数据，仅供软件仿真测试，无医疗效力</div>
+    </article>
+  </main>
+
+  <footer>
+    <span id="summary" role="status" aria-live="polite">已填写 0 / 8 项</span>
+    <span class="saveMessage" id="saveMessage" role="status">仅保留在本窗口</span>
+    <div class="zoom" aria-label="病历缩放">
+      <button id="smaller" title="缩小" aria-label="缩小">−</button>
+      <button id="actual" title="还原至 100%" aria-label="还原缩放">100%</button>
+      <button id="larger" title="放大" aria-label="放大">＋</button>
+    </div>
+  </footer>
+
+  <dialog id="resetDialog" aria-labelledby="resetQuestion">
+    <h2 id="resetQuestion">重置当前病历？</h2>
+    <p id="resetHint"></p>
+    <div class="dialogActions">
+      <button id="cancelReset" autofocus>取消</button>
+      <button id="confirmReset" class="primary">确认重置</button>
+    </div>
+  </dialog>
+  <dialog id="previewDialog" aria-labelledby="previewTitle">
+    <div class="previewBar">
+      <h2 id="previewTitle">打印预览</h2>
+      <span>仿真专用，不发送至打印机</span>
+      <button id="closePreview" class="primary" autofocus>返回编辑</button>
+    </div>
+    <div id="previewArea"></div>
+  </dialog>
+</body>
+</html>
