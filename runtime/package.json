@@ -1,6 +1,6 @@
 {
   "name": "clinic-lab-runtime",
-  "version": "0.1.0",
+  "version": "0.2.5",
   "private": true,
   "dependencies": {
     "electron": "44.11.5",

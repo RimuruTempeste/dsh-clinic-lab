@@ -108,7 +108,7 @@ function isolated(ask, launch = launcher()) {
     const init = await rpc('initialize', {
       protocolVersion: '2025-11-25',
       capabilities: { elicitation: { form: {} } },
-      clientInfo: { name: 'clinic-lab', version: '0.1.0' },
+      clientInfo: { name: 'clinic-lab', version: '0.2.5' },
     })
     if (!['2025-06-18', '2025-11-25'].includes(init?.protocolVersion)) throw Error('独立服务协议不兼容。')
     send({ method: 'notifications/initialized' })

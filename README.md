@@ -11,6 +11,8 @@
 | macOS 13 及以上，Apple 芯片或 Intel | [ClinicLab-macOS.zip（本仓库最新正式版）](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest/download/ClinicLab-macOS.zip) | `打开门诊听记.command` | `准备语音模型.command` |
 | Windows 11 x64 | [ClinicLab-Windows-x64.zip（本仓库最新正式版）](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest/download/ClinicLab-Windows-x64.zip) | `Start-Windows.cmd` | `Prepare-Voice.cmd` |
 
+当前仓库为私有仓库。成员需要登录有访问权限的 GitHub 账号后才能下载；外部公众账号会看到 404，这是权限设置而不是链接失效。
+
 把 ZIP **完整解压到可写目录**，保留整个 `ClinicLab` 文件夹。试用包自带运行环境，无需另装 Node.js。直接启动就能载入文字示例。首次准备本地语音时请先关闭程序，运行对应脚本，联网下载并校验约 268 MB 模型，再重新打开。
 
 [发布说明与校验值](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest) · [验证范围](docs/验证记录.md) · [第三方组件](THIRD_PARTY.md)

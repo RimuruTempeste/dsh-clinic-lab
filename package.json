@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-clinic-lab",
-  "version": "0.1.0",
+  "version": "0.2.5",
   "description": "门诊听记 · 眼科仿真。点击 DSH 侧栏按钮或 /clinic 打开工作站和悬浮助手，试听、审阅、确认后逐栏填写。",
   "private": true,
   "icon": "./icon.svg",
