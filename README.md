@@ -8,7 +8,7 @@
 
 | 系统 | 下载完整试用包 | 解压后双击 | 需要本地语音时先运行 |
 | --- | --- | --- | --- |
-| macOS 13 及以上，Apple 芯片或 Intel | [原公开仓库 v0.1.0](https://github.com/liuliumouren35/dsh-clinic-lab/releases/download/v0.1.0/ClinicLab-macOS.zip)；本仓库尚未发布 macOS 包 | `打开门诊听记.command` | `准备语音模型.command` |
+| macOS 13 及以上，Apple 芯片或 Intel | [ClinicLab-macOS.zip（本仓库最新正式版）](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest/download/ClinicLab-macOS.zip) | `打开门诊听记.command` | `准备语音模型.command` |
 | Windows 11 x64 | [ClinicLab-Windows-x64.zip（本仓库最新正式版）](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest/download/ClinicLab-Windows-x64.zip) | `Start-Windows.cmd` | `Prepare-Voice.cmd` |
 
 把 ZIP **完整解压到可写目录**，保留整个 `ClinicLab` 文件夹。试用包自带运行环境，无需另装 Node.js。直接启动就能载入文字示例。首次准备本地语音时请先关闭程序，运行对应脚本，联网下载并校验约 268 MB 模型，再重新打开。
@@ -39,6 +39,10 @@
 | --- | --- | --- |
 | ![预览](docs/预览病历.png) | ![草稿](docs/浮窗草稿.png) | ![检索](docs/检索原文.png) |
 
+| 本地多模型与 ASR/LLM 配置 | 使用帮助 |
+| --- | --- |
+| ![设置中心](docs/设置中心.png) | ![使用帮助](docs/使用帮助.png) |
+
 ## 语音与资料
 
 可用 [模拟对话](examples/demo.txt) 练习录音和纠错。一次双人合成录音测试中，两个眼压数值均被误识别，体格检查未被提取。请在问诊原文中回听并纠正，未说明的单位不要自行补入。
@@ -65,14 +69,14 @@ npm start
 
 ## 发布 Windows 试用包
 
-推送 `v*` 标签会触发 `.github/workflows/release-windows.yml`：在 Windows runner 上安装锁定的 Electron/sherpa-onnx 运行时，运行测试，生成 `ClinicLab-Windows-x64.zip` 和 `SHA256SUMS.txt`，再创建或更新对应的正式 GitHub Release。`/releases/latest/download/ClinicLab-Windows-x64.zip` 会在新正式 Release 发布后指向新包。
+推送 `v*` 标签会触发 `.github/workflows/release-desktop.yml`：分别构建 Windows x64 与包含 Apple 芯片/Intel 两套 Electron 的 macOS 包，运行测试，生成 `ClinicLab-Windows-x64.zip`、`ClinicLab-macOS.zip` 和 `SHA256SUMS.txt`。只有两个平台都构建成功，发布任务才会创建或更新对应的正式 GitHub Release。两个 `/releases/latest/download/` 地址会在新正式 Release 发布后同时指向新包。
 
 ```sh
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-只有正式 Release 会更新 `latest` 地址；普通分支推送、Draft 和 Pre-release 不会。当前工作流只构建 Windows x64，macOS 包保持显式版本链接，直到增加对应的 macOS 发布工作流。
+只有正式 Release 会更新 `latest` 地址；普通分支推送、Draft 和 Pre-release 不会。macOS 包未单独签名或公证，首次打开时系统可能要求用户核对来源与 SHA-256。
 
 ## 数据与权限
 

@@ -1,0 +1,143 @@
+name: Release desktop packages
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-desktop-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: runtime/package-lock.json
+
+      - name: Install packaged runtime
+        shell: pwsh
+        run: npm ci --prefix runtime --no-audit --no-fund
+
+      - name: Run tests
+        shell: pwsh
+        env:
+          CLINICLAB_PDFTOTEXT: ${{ runner.temp }}/missing-pdftotext.exe
+        run: npm test
+
+      - name: Build Windows release archive
+        shell: pwsh
+        run: ./scripts/build-windows-release.ps1
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClinicLab-Windows-x64
+          path: dist/ClinicLab-Windows-x64.zip
+          if-no-files-found: error
+
+  macos:
+    name: Build macOS Intel and Apple Silicon
+    runs-on: macos-latest
+
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: runtime/package-lock.json
+
+      - name: Run tests
+        env:
+          CLINICLAB_PDFTOTEXT: ${{ runner.temp }}/missing-pdftotext
+        run: npm test
+
+      - name: Build macOS release archive
+        run: bash scripts/build-macos-release.sh
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClinicLab-macOS
+          path: dist/ClinicLab-macOS.zip
+          if-no-files-found: error
+
+  publish:
+    name: Create formal GitHub Release
+    needs:
+      - windows
+      - macos
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: ClinicLab-Windows-x64
+          path: release-assets/windows
+
+      - name: Download macOS package
+        uses: actions/download-artifact@v4
+        with:
+          name: ClinicLab-macOS
+          path: release-assets/macos
+
+      - name: Generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets/windows
+            sha256sum ClinicLab-Windows-x64.zip
+          ) > release-assets/SHA256SUMS.txt
+          (
+            cd release-assets/macos
+            sha256sum ClinicLab-macOS.zip
+          ) >> release-assets/SHA256SUMS.txt
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Create or update formal release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              release-assets/windows/ClinicLab-Windows-x64.zip \
+              release-assets/macos/ClinicLab-macOS.zip \
+              release-assets/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --draft=false --prerelease=false --latest
+          else
+            gh release create "$TAG" \
+              release-assets/windows/ClinicLab-Windows-x64.zip \
+              release-assets/macos/ClinicLab-macOS.zip \
+              release-assets/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "门诊听记 $TAG · Windows x64 / macOS" \
+              --generate-notes --latest --verify-tag
+          fi
