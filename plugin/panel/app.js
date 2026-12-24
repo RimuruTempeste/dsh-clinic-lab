@@ -64,6 +64,7 @@ function modal(title, content, actions = []) {
 function close() {
   $('modal').close()
 }
+bind('dismiss', close)
 function confirmAction(title, message, yes, act) {
   modal(
     title,
