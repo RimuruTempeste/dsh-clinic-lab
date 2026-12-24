@@ -42,7 +42,7 @@ export function apply(ctx) {
         return { kind: 'error', text: '请直接输入 /clinic，模拟问诊内容请在本地浮窗内录入。' }
       if (child) {
         if (owner !== agent) return { kind: 'error', text: '其他会话正在使用门诊听记，请先结束当前仿真。' }
-        child.stdin.write('{"event":"show"}\n')
+        child.stdio[3].write('{"event":"show"}\n')
         return { kind: 'success', text: '已唤起门诊听记。' }
       }
       if (!paths.ready() || !existsSync(paths.entry))
@@ -50,15 +50,14 @@ export function apply(ctx) {
       try {
         const proc = spawn(paths.electron, [paths.entry, '--clinic-dsh'], {
           env: paths.env(),
-          stdio: ['pipe', 'pipe', 'ignore'],
-          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore', 'pipe'],
         })
         child = proc
         owner = agent
         const route = agent.model?.current?.() || agent.options || {}
         const model = route.provider && route.model ? { provider: route.provider, model: route.model } : null
         const send = (obj) => {
-          if (child === proc && proc.stdin.writable) proc.stdin.write(JSON.stringify(obj) + '\n')
+          if (child === proc && proc.stdio[3].writable) proc.stdio[3].write(JSON.stringify(obj) + '\n')
         }
         const askSession = (message, labels) =>
           new Promise((resolve) => {
@@ -76,7 +75,7 @@ export function apply(ctx) {
             send({ event: 'access', key, message })
           })
         const connection = () => (service ??= isolatedCUA.isolated(askSession))
-        proc.stdin.on('error', () => {})
+        proc.stdio[3].on('error', () => {})
         const ready = await new Promise((resolve) => {
           const timer = setTimeout(() => resolve(false), 18000)
           function finish(result) {

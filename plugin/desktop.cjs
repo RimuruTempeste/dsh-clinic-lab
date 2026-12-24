@@ -11,8 +11,7 @@ const {
   systemPreferences,
 } = require('electron')
 const path = require('node:path'),
-  fs = require('node:fs'),
-  readline = require('node:readline')
+  fs = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { home, runtime } = require('../runtime/paths.cjs')
 const { createDriver, labels } = require('./lib/controls.cjs')
@@ -63,38 +62,46 @@ function ask(send, q) {
     send({ ...q, id })
   })
 }
-if (embedded) {
-  readline
-    .createInterface({ input: process.stdin })
-    .on('line', (line) => {
-      let reply
-      try {
-        reply = JSON.parse(line)
-      } catch {
-        return
-      }
-      if (reply.event === 'connected') connected = reply
-      else if (reply.event === 'show') show()
-      else if (reply.event === 'access') {
-        const respond = (approved) => send({ action: 'accessAnswer', key: reply.key, approved })
-        if (!panel || panel.isDestroyed()) return respond(false)
-        dialog
-          .showMessageBox(panel, {
-            type: 'question',
-            title: 'DSH 独立电脑操作',
-            message: '允许本批次操作仿真工作站？',
-            detail: reply.message + '\n\n仅在确认目标为仿真用 Electron 时允许。可随时取消。',
-            buttons: ['取消', '仅本批次允许'],
-            cancelId: 0,
-            defaultId: 0,
-          })
-          .then(
-            (v) => respond(v.response === 1),
-            () => respond(false),
-          )
-      } else settle(reply)
-    })
-    .on('close', () => app.quit())
+function connectHost() {
+  if (!embedded) return
+  let buffer = ''
+  const receive = (line) => {
+    let reply
+    try {
+      reply = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (reply.event === 'connected') connected = reply
+    else if (reply.event === 'show') show()
+    else if (reply.event === 'access') {
+      const respond = (approved) => send({ action: 'accessAnswer', key: reply.key, approved })
+      if (!panel || panel.isDestroyed()) return respond(false)
+      dialog
+        .showMessageBox(panel, {
+          type: 'question',
+          title: 'DSH 独立电脑操作',
+          message: '允许本批次操作仿真工作站？',
+          detail: reply.message + '\n\n仅在确认目标为仿真用 Electron 时允许。可随时取消。',
+          buttons: ['取消', '仅本批次允许'],
+          cancelId: 0,
+          defaultId: 0,
+        })
+        .then(
+          (v) => respond(v.response === 1),
+          () => respond(false),
+        )
+    } else settle(reply)
+  }
+  const input = fs.createReadStream('', { fd: 3, encoding: 'utf8' })
+  input.on('data', (chunk) => {
+    buffer += chunk
+    for (let end; (end = buffer.indexOf('\n')) >= 0; ) {
+      receive(buffer.slice(0, end).replace(/\r$/, ''))
+      buffer = buffer.slice(end + 1)
+    }
+  })
+  input.on('end', () => app.quit())
   send({ action: 'hello' })
 }
 async function host(action, data) {
@@ -172,6 +179,7 @@ function safeWindow(win) {
 app
   .whenReady()
   .then(async () => {
+    connectHost()
     const { x, y, width: w, height: h } = screen.getPrimaryDisplay().workArea
     const gap = 10,
       pw = Math.min(472, Math.max(375, Math.round(w * 0.329))),
@@ -298,14 +306,14 @@ app
         return { error: err.message || '操作失败' }
       }
     })
-    await client.loadFile(patientFile)
+    await client.loadURL(pathToFileURL(patientFile).href)
     await client.webContents.insertCSS(
       '.clinic-preview::placeholder{color:#087968!important;opacity:.86!important}.clinic-preview:placeholder-shown{background-color:#e7f8f1!important}',
     )
     await client.webContents.executeJavaScript(
       `document.getElementById('patient').addEventListener('change',()=>{for(const el of document.querySelectorAll('.clinic-preview')){el.placeholder='';el.classList.remove('clinic-preview')}})`,
     )
-    await panel.loadFile(panelFile)
+    await panel.loadURL(pathToFileURL(panelFile).href)
     show()
     send({ action: 'ready' })
   })
