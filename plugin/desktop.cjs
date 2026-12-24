@@ -223,7 +223,7 @@ app
       minHeight: 510,
       frame: false,
       show: false,
-      alwaysOnTop: true,
+      alwaysOnTop: false,
       backgroundColor: '#f6f9f8',
       webPreferences: { ...opts, preload: path.join(__dirname, 'preload.cjs') },
     })
@@ -277,7 +277,10 @@ app
       },
       show,
       compact,
-      pin: (on) => panel.setAlwaysOnTop(!!on),
+      moveLock(on) {
+        panel.setMovable(!on)
+        return !panel.isMovable()
+      },
       quit: () => app.quit(),
       model: (text) => host('model', { text }),
       extract: (text) => {

@@ -916,9 +916,19 @@ bind('expand', async () => {
   $('mini').hidden = true
 })
 bind('pin', async () => {
-  const on = $('pin').classList.toggle('on')
-  $('pin').title = on ? '取消置顶' : '置顶'
-  await call('pin', on)
+  const pin = $('pin'),
+    wanted = !pin.classList.contains('on')
+  pin.disabled = true
+  try {
+    const locked = await call('moveLock', wanted)
+    pin.classList.toggle('on', locked)
+    document.body.classList.toggle('position-locked', locked)
+    pin.title = locked ? '解锁窗口位置' : '固定窗口位置'
+    pin.setAttribute('aria-pressed', String(locked))
+    status(locked ? '窗口位置已固定。' : '窗口位置已解锁，可拖动标题栏移动。')
+  } finally {
+    pin.disabled = false
+  }
 })
 bind('quit', () =>
   confirmAction('结束仿真？', '录音、草稿与仿真病历会一并清除。已导入的资料会保留。', '结束', () =>

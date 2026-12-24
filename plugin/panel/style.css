@@ -89,8 +89,13 @@ header,
 header,
 #mini {
   padding: 13px 14px 12px 17px;
+  -webkit-app-region: drag;
   app-region: drag;
   gap: 4px;
+}
+body.position-locked header {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 header b {
   font-size: 17px;
