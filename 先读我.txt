@@ -17,4 +17,4 @@
 
 本项目仅供仿真演练，请勿导入真实患者录音、病历或身份信息。
 
-项目主页：https://github.com/liuliumouren35/dsh-clinic-lab
+项目主页：https://github.com/RimuruTempeste/dsh-clinic-lab

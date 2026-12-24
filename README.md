@@ -8,12 +8,12 @@
 
 | 系统 | 下载完整试用包 | 解压后双击 | 需要本地语音时先运行 |
 | --- | --- | --- | --- |
-| macOS 13 及以上，Apple 芯片或 Intel | [ClinicLab-macOS.zip（v0.1.0）](https://github.com/liuliumouren35/dsh-clinic-lab/releases/download/v0.1.0/ClinicLab-macOS.zip) | `打开门诊听记.command` | `准备语音模型.command` |
-| Windows 11 x64 | [ClinicLab-Windows-x64.zip（最新正式版）](https://github.com/liuliumouren35/dsh-clinic-lab/releases/latest/download/ClinicLab-Windows-x64.zip) | `Start-Windows.cmd` | `Prepare-Voice.cmd` |
+| macOS 13 及以上，Apple 芯片或 Intel | [原公开仓库 v0.1.0](https://github.com/liuliumouren35/dsh-clinic-lab/releases/download/v0.1.0/ClinicLab-macOS.zip)；本仓库尚未发布 macOS 包 | `打开门诊听记.command` | `准备语音模型.command` |
+| Windows 11 x64 | [ClinicLab-Windows-x64.zip（本仓库最新正式版）](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest/download/ClinicLab-Windows-x64.zip) | `Start-Windows.cmd` | `Prepare-Voice.cmd` |
 
 把 ZIP **完整解压到可写目录**，保留整个 `ClinicLab` 文件夹。试用包自带运行环境，无需另装 Node.js。直接启动就能载入文字示例。首次准备本地语音时请先关闭程序，运行对应脚本，联网下载并校验约 268 MB 模型，再重新打开。
 
-[发布说明与校验值](https://github.com/liuliumouren35/dsh-clinic-lab/releases/latest) · [验证范围](docs/验证记录.md) · [第三方组件](THIRD_PARTY.md)
+[发布说明与校验值](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest) · [验证范围](docs/验证记录.md) · [第三方组件](THIRD_PARTY.md)
 
 > 试用包没有单独的开发者签名或公证，系统可能提示来源。请核对下载地址、校验值和脚本内容。GitHub 自动生成的 Source code 压缩包只包含源码，开发者可按下方说明安装运行环境。
 
