@@ -1,0 +1,73 @@
+name: Release Windows package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Windows package
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: runtime/package-lock.json
+
+      - name: Install packaged runtime
+        shell: pwsh
+        run: npm ci --prefix runtime --no-audit --no-fund
+
+      - name: Run tests
+        shell: pwsh
+        run: npm test
+
+      - name: Build Windows release archive
+        shell: pwsh
+        run: ./scripts/build-windows-release.ps1
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClinicLab-Windows-x64-${{ github.ref_name }}
+          path: |
+            dist/ClinicLab-Windows-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Create or update formal GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG dist/ClinicLab-Windows-x64.zip dist/SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Failed to update existing release assets" }
+            gh release edit $env:TAG --repo $env:GITHUB_REPOSITORY --draft=false --prerelease=false --latest
+          } else {
+            gh release create $env:TAG dist/ClinicLab-Windows-x64.zip dist/SHA256SUMS.txt `
+              --repo $env:GITHUB_REPOSITORY `
+              --title "门诊听记 $env:TAG · Windows x64" `
+              --generate-notes `
+              --latest `
+              --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create GitHub Release" }

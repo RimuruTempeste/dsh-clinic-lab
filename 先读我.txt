@@ -1,0 +1,20 @@
+门诊听记  |  眼科仿真试用版
+
+请完整解压 ClinicLab-Windows-x64.zip 到有写入权限的目录，保留整个 ClinicLab 文件夹。
+
+独立使用
+1. 双击 Start-Windows.cmd。
+2. 首次使用本地语音时，先关闭助手，双击 Prepare-Voice.cmd 下载并校验语音模型，再重新启动。
+3. 不准备语音模型也可以使用文字示例、导入、草稿、帮助和参考书。
+
+安装到 DeepSeek Harness
+1. 打开 DSH 的“插件 → 添加插件”，输入解压后 ClinicLab 文件夹的绝对路径。
+2. 安装并启用插件，点击 DSH 左侧栏底部的“门诊听记”。
+3. 也可以沿用 /clinic 命令。
+4. 助手标题栏的问号可以打开使用帮助。
+
+本地 Qwen3-ASR 或其他自定义模型请在“助手设置 → 语音识别 ASR”中添加模型档案。API Key 由系统安全存储加密，不会显示明文。
+
+本项目仅供仿真演练，请勿导入真实患者录音、病历或身份信息。
+
+项目主页：https://github.com/liuliumouren35/dsh-clinic-lab

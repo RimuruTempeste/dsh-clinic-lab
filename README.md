@@ -8,8 +8,8 @@
 
 | 系统 | 下载完整试用包 | 解压后双击 | 需要本地语音时先运行 |
 | --- | --- | --- | --- |
-| macOS 13 及以上，Apple 芯片或 Intel | [ClinicLab-macOS.zip](https://github.com/liuliumouren35/dsh-clinic-lab/releases/latest/download/ClinicLab-macOS.zip) | `打开门诊听记.command` | `准备语音模型.command` |
-| Windows 11 x64 | [ClinicLab-Windows-x64.zip](https://github.com/liuliumouren35/dsh-clinic-lab/releases/latest/download/ClinicLab-Windows-x64.zip) | `Start-Windows.cmd` | `Prepare-Voice.cmd` |
+| macOS 13 及以上，Apple 芯片或 Intel | [ClinicLab-macOS.zip（v0.1.0）](https://github.com/liuliumouren35/dsh-clinic-lab/releases/download/v0.1.0/ClinicLab-macOS.zip) | `打开门诊听记.command` | `准备语音模型.command` |
+| Windows 11 x64 | [ClinicLab-Windows-x64.zip（最新正式版）](https://github.com/liuliumouren35/dsh-clinic-lab/releases/latest/download/ClinicLab-Windows-x64.zip) | `Start-Windows.cmd` | `Prepare-Voice.cmd` |
 
 把 ZIP **完整解压到可写目录**，保留整个 `ClinicLab` 文件夹。试用包自带运行环境，无需另装 Node.js。直接启动就能载入文字示例。首次准备本地语音时请先关闭程序，运行对应脚本，联网下载并校验约 268 MB 模型，再重新打开。
 
@@ -62,6 +62,17 @@ npm start
 ```
 
 单元测试使用 `npm test`。仅查看仿真表单可直接打开 `simulator/index.html`，浏览器单页不与浮窗联动。使用 DSH 本地安装时，先执行上述准备步骤，然后添加含 `package.json` 的项目根目录。
+
+## 发布 Windows 试用包
+
+推送 `v*` 标签会触发 `.github/workflows/release-windows.yml`：在 Windows runner 上安装锁定的 Electron/sherpa-onnx 运行时，运行测试，生成 `ClinicLab-Windows-x64.zip` 和 `SHA256SUMS.txt`，再创建或更新对应的正式 GitHub Release。`/releases/latest/download/ClinicLab-Windows-x64.zip` 会在新正式 Release 发布后指向新包。
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+只有正式 Release 会更新 `latest` 地址；普通分支推送、Draft 和 Pre-release 不会。当前工作流只构建 Windows x64，macOS 包保持显式版本链接，直到增加对应的 macOS 发布工作流。
 
 ## 数据与权限
 
