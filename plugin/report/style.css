@@ -1,0 +1,41 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #dce3e8; color: #111; font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }
+.toolbar { position: sticky; top: 0; z-index: 2; height: 58px; display: flex; align-items: center; gap: 10px; padding: 10px 18px; background: #12363a; color: white; box-shadow: 0 2px 12px #0003; }
+.toolbar strong { font-size: 17px; }
+.toolbar span { flex: 1; opacity: .78; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button { min-height: 34px; padding: 5px 13px; border: 1px solid #9eb1b5; border-radius: 7px; background: white; color: #173b3c; cursor: pointer; }
+button.primary { border-color: #087b6b; background: #087b6b; color: white; }
+button:disabled { opacity: .5; cursor: wait; }
+main { padding: 22px; }
+#paper { width: min(920px, calc(100vw - 44px)); min-height: 1180px; margin: 0 auto; padding: 42px 54px; background: white; box-shadow: 0 8px 35px #1e35402c; font-family: SimSun, "Songti SC", serif; }
+h1 { margin: 0; text-align: center; font-size: 30px; letter-spacing: 8px; }
+#hospital { text-align: center; margin: 8px 0 15px; font-size: 15px; color: #555; }
+.patient { display: flex; justify-content: center; gap: 28px; padding: 9px 0 12px; border-top: 1px solid #777; border-bottom: 2px solid #555; font-weight: 700; }
+.section { display: grid; grid-template-columns: 125px 1fr; min-height: 45px; border-bottom: 1px solid #888; }
+.section.label { font-weight: 700; padding: 10px 8px 8px 0; }
+.section .value { padding: 9px 10px; white-space: pre-wrap; line-height: 1.85; font-size: 15px; }
+.notice { margin-top: 30px; padding-top: 12px; border-top: 1px solid #aaa; color: #666; font-size: 12px; }
+dialog { width: min(680px, calc(100vw - 40px)); max-height: 86vh; border: 0; border-radius: 14px; padding: 20px; box-shadow: 0 20px 80px #0007; }
+dialog::backdrop { background: #101f2a88; }
+dialog h2 { margin: 0 0 10px; }
+dialog p { color: #546160; line-height: 1.65; }
+dialog label { display: block; margin: 12px 0; font-weight: 700; }
+dialog select { display: block; width: 100%; margin-top: 5px; padding: 8px; border: 1px solid #b8c9c6; border-radius: 7px; background: white; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.warning, .note { padding: 9px 11px; border-radius: 8px; background: #fff3d7; color: #6d4d1e !important; font-size: 12px; }
+.note { background: #edf6f4; color: #315b56 !important; }
+.plan-row { display: grid; grid-template-columns: 90px 1fr auto; gap: 8px; padding: 8px 0; border-bottom: 1px solid #e0e7e6; align-items: center; }
+.plan-row small { display: block; color: #687b79; }
+.pill { padding: 2px 7px; border-radius: 9px; background: #dff3ec; color: #075f51; font-size: 11px; }
+.pill.warn { background: #fff0ce; color: #795314; }
+#calibrateDialog { width: min(980px, calc(100vw - 40px)); }
+#calibrateView { position: relative; display: inline-block; max-width: 100%; line-height: 0; cursor: crosshair; user-select: none; }
+#calibrateView img { display: block; max-width: 100%; max-height: 62vh; border: 1px solid #a8bab7; }
+#calibrateMarker { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 2px solid #e33131; border-radius: 50%; box-shadow: 0 0 0 3px #fff8; pointer-events: none; display: none; }
+.plan-row button { min-height: 26px; padding: 2px 7px; font-size: 11px; }
+@media print {
+  body { background: white; }
+  .toolbar, dialog { display: none !important; }
+  main { padding: 0; }
+  #paper { width: auto; min-height: 0; margin: 0; padding: 18mm 16mm; box-shadow: none; }
+}

@@ -10,6 +10,7 @@ const {
   screen,
   systemPreferences,
   safeStorage,
+  nativeImage,
 } = require('electron')
 const path = require('node:path'),
   fs = require('node:fs')
@@ -22,8 +23,40 @@ const { requestOf } = require('./lib/requests.cjs')
 const preferences = require('./lib/settings.cjs').create({ home, safeStorage })
 const providers = require('./lib/providers.cjs')
 const qwenProvider = require('./lib/qwen-provider.cjs')
+const { createDocx } = require('./lib/docx.cjs')
+const reports = require('./lib/report.cjs')
 const dir = path.join(home, 'books')
 const embedded = process.argv.includes('--clinic-dsh')
+function visualRegionChanged(item) {
+  const width = item.screenshot?.width,
+    height = item.screenshot?.height,
+    point = item.coordinate
+  if (!width || !height || !point) return false
+  const centerX = Math.round((point.x / 999) * width),
+    centerY = Math.round((point.y / 999) * height),
+    x = Math.max(0, Math.min(width - 1, centerX - 90)),
+    y = Math.max(0, Math.min(height - 1, centerY - 24)),
+    crop = {
+      x,
+      y,
+      width: Math.min(320, width - x),
+      height: Math.min(72, height - y),
+    }
+  const before = nativeImage.createFromBuffer(Buffer.from(item.before, 'base64')).crop(crop).toBitmap(),
+    after = nativeImage.createFromBuffer(Buffer.from(item.after, 'base64')).crop(crop).toBitmap()
+  if (before.length !== after.length) return true
+  let changed = 0
+  for (let index = 0; index + 3 < before.length; index += 4) {
+    if (
+      Math.abs(before[index] - after[index]) +
+        Math.abs(before[index + 1] - after[index + 1]) +
+        Math.abs(before[index + 2] - after[index + 2]) >
+      30
+    )
+      changed++
+  }
+  return changed >= 12
+}
 app.setName('门诊听记')
 fs.mkdirSync(home, { recursive: true })
 app.setPath('userData', path.join(home, 'desktop'))
@@ -37,6 +70,9 @@ let panel,
   worker,
   cluster,
   saveBounds,
+  reportWindow,
+  currentReport,
+  currentPlan,
   connected = {},
   seq = 0
 const pending = new Map()
@@ -84,9 +120,9 @@ function connectHost() {
       dialog
         .showMessageBox(panel, {
           type: 'question',
-          title: 'DSH 独立电脑操作',
-          message: '允许本批次操作仿真工作站？',
-          detail: reply.message + '\n\n仅在确认目标为仿真用 Electron 时允许。可随时取消。',
+            title: 'DSH 电脑操作授权',
+            message: '允许本批次操作所选表单窗口？',
+            detail: reply.message + '\n\n请确认目标应用、窗口和模拟患者。实际写入仍需在预览页再次核对计划。',
           buttons: ['取消', '仅本批次允许'],
           cancelId: 0,
           defaultId: 0,
@@ -351,6 +387,34 @@ app
         })
         return result.canceled ? '' : result.filePaths[0] || ''
       },
+      async reportPreview(q) {
+        currentReport = reports.buildReport(q)
+        currentPlan = null
+        if (!reportWindow || reportWindow.isDestroyed()) {
+          reportWindow = new BrowserWindow({
+            width: 1040,
+            height: 900,
+            minWidth: 720,
+            minHeight: 620,
+            title: '病历预览与导出',
+            backgroundColor: '#dce3e8',
+            webPreferences: {
+              preload: path.join(__dirname, 'report/preload.cjs'),
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          })
+          reportWindow.on('closed', () => {
+            reportWindow = null
+            currentReport = null
+            currentPlan = null
+          })
+          await reportWindow.loadURL(pathToFileURL(path.join(__dirname, 'report/index.html')).href)
+        }
+        reportWindow.show()
+        return { opened: true }
+      },
       saveSettings(value) {
         preferences.save(value)
         return { settings: settingsInfo(), llm: llmTarget() }
@@ -452,6 +516,56 @@ app
       } catch (err) {
         return { error: err.message || '操作失败' }
       }
+    })
+    ipcMain.on('clinic-report-ready', (event) => {
+      if (reportWindow && !reportWindow.isDestroyed() && event.sender === reportWindow.webContents && currentReport)
+        event.sender.send('clinic-report-data', currentReport)
+    })
+    ipcMain.handle('clinic-report', async (event, key, value) => {
+      if (!reportWindow || reportWindow.isDestroyed() || event.sender !== reportWindow.webContents || !currentReport)
+        throw Error('病历预览窗口不可用。')
+      if (key === 'export') {
+        const word = value === 'word'
+        if (!word && value !== 'pdf') throw Error('不支持的导出格式。')
+        const result = await dialog.showSaveDialog(reportWindow, {
+          title: word ? '导出 Word 病历' : '导出 PDF 病历',
+          defaultPath: '门诊病历-' + currentReport.patient.id + (word ? '.docx' : '.pdf'),
+          filters: word ? [{ name: 'Word 文档', extensions: ['docx'] }] : [{ name: 'PDF 文档', extensions: ['pdf'] }],
+        })
+        if (result.canceled || !result.filePath) return { canceled: true }
+        if (word) fs.writeFileSync(result.filePath, createDocx(currentReport))
+        else fs.writeFileSync(result.filePath, await reportWindow.webContents.printToPDF({ printBackground: true, pageSize: 'A4' }))
+        return { canceled: false, path: result.filePath }
+      }
+      if (key === 'targets') return host('autofillTargets', {})
+      if (key === 'permissions') return host('cuaPermissions', {})
+      if (key === 'enablePermissions') return host('enableCuaSystemInput', {})
+      if (key === 'plan') {
+        currentPlan = await host('autofillPlan', { target: value?.target, report: currentReport })
+        return currentPlan
+      }
+      if (key === 'execute') {
+        if (!currentPlan) throw Error('请先生成并核对自动填写计划。')
+        const plan = currentPlan
+        currentPlan = null
+        const result = await host('autofillExecute', { plan })
+        for (const item of result.applied || [])
+          if (item.verification === 'visual-change' && !visualRegionChanged(item))
+            throw Error('视觉回读没有发现字段变化，已停止：' + item.label)
+        const applied = (result.applied || []).map(({ before, after, ...item }) => item),
+          manual = result.manual || []
+        return {
+          applied,
+          manual,
+          message:
+            '已填写并验证 ' +
+            applied.length +
+            ' 项' +
+            (manual.length ? '；' + manual.length + ' 项需要人工处理：' + manual.map((item) => item.label).join('、') : '') +
+            '。',
+        }
+      }
+      throw Error('不支持的报告操作。')
     })
     await client.loadURL(pathToFileURL(patientFile).href)
     await client.webContents.insertCSS(

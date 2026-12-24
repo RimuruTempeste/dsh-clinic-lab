@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>病历预览与导出</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header class="toolbar">
+      <strong>病历预览</strong>
+      <span id="status">请核对后选择导出或自动填写</span>
+      <button id="word">导出 Word</button>
+      <button id="pdf">导出 PDF</button>
+      <button id="cua" class="primary">DSH 自动填写</button>
+    </header>
+    <main>
+      <article id="paper">
+        <h1>门诊病历</h1>
+        <p id="hospital"></p>
+        <div id="patient" class="patient"></div>
+        <div id="sections"></div>
+        <p id="notice" class="notice"></p>
+      </article>
+    </main>
+    <dialog id="targetDialog">
+      <h2>选择要填写的窗口</h2>
+      <p>只读取辅助功能控件树；未确认的窗口、非空字段或不支持的控件不会写入。</p>
+      <label>目标应用
+        <select id="targetApp"></select>
+      </label>
+      <label>窗口
+        <select id="targetWindow"></select>
+      </label>
+      <p id="targetNote" class="note"></p>
+      <div class="actions">
+        <button id="cancelTarget">取消</button>
+        <button id="confirmTarget" class="primary">读取控件并生成计划</button>
+      </div>
+    </dialog>
+    <dialog id="planDialog">
+      <h2>自动填写计划</h2>
+      <p id="planTarget"></p>
+      <div id="planRows"></div>
+      <p class="warning">不会填写诊断、处置、处方、签名；段落型控件若不能可靠回读将停止。执行前请再次确认目标窗口和患者。</p>
+      <div class="actions">
+        <button id="cancelPlan">取消</button>
+        <button id="executePlan" class="primary">确认执行并逐项回读</button>
+      </div>
+    </dialog>
+    <dialog id="calibrateDialog">
+      <h2 id="calibrateTitle">视觉定位</h2>
+      <p>请点击目标输入区域的内部。坐标只在当前应用、窗口标题和截图尺寸一致时使用。</p>
+      <div id="calibrateView">
+        <img id="calibrateImage" alt="目标窗口截图" />
+        <i id="calibrateMarker"></i>
+      </div>
+      <p class="note">保存后计划会改为“系统键盘”。执行前仍需确认 DSH 已开启系统级鼠标键盘输入；写入后比较字段区域截图变化。</p>
+      <div class="actions">
+        <button id="cancelCalibrate">取消</button>
+        <button id="saveCalibrate" class="primary" disabled>保存视觉坐标</button>
+      </div>
+    </dialog>
+    <dialog id="permissionDialog">
+      <h2>自动填写需要电脑操作权限</h2>
+      <p id="permissionText"></p>
+      <p class="warning">授权只用于你本次选择的表单窗口。写入仍会先展示字段计划和目标控件，执行时逐项检查；不会填写保存、诊断、处方或签名。</p>
+      <div class="actions">
+        <button id="cancelPermission">暂不启用</button>
+        <button id="enablePermission" class="primary">开启所需权限并继续</button>
+      </div>
+    </dialog>
+  </body>
+</html>

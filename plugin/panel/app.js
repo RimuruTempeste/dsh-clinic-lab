@@ -155,7 +155,7 @@ function update() {
   }
   const sel = Object.keys(chosen()).length
   $('fill').classList.toggle('stop', busy)
-  $('fill').textContent = busy ? '停止填写  ·  Esc' : sel ? '确认填写  ' + sel + ' 项' : '确认填写'
+  $('fill').textContent = busy ? '停止填写  ·  Esc' : sel ? '预览病历表单  ' + sel + ' 项' : '预览病历表单'
   $('fill').disabled = !busy && (working() || !sel || locked || state.blocked || !$('script').hidden)
   $('undo').disabled = !state.undo || locked || state.blocked || busy || working()
   $('count').textContent = Object.values(controls).filter((v) => v.box.value.trim()).length + '/6'
@@ -1725,34 +1725,10 @@ bind('fill', async () => {
   await observe()
   if ($('fill').disabled) return
   const fields = chosen(),
-    visit = bound.id,
-    token = revision
-  const body = [
-    make('p', bound.name + ' · ' + visit + ' · ' + (mode === 'dom' ? '仿真前端' : 'DSH 电脑操作'), 'meta'),
-  ]
-  for (const [k, v] of Object.entries(fields)) body.push(make('b', info.labels[k]), make('p', v))
-  if (draft.warnings.length) body.push(make('p', draft.warnings.join('\n'), 'advice'))
-  body.push(make('p', '只填写空栏，不提交或签名。填写过程中按 Esc 可停止。', 'sub'))
-  modal('核对后填写 ' + Object.keys(fields).length + ' 项', body, [
-    button('返回修改', close, 'outline'),
-    button(
-      '核对无误，填入',
-      async () => {
-        close()
-        await observe()
-        if (
-          token !== revision ||
-          locked ||
-          state.blocked ||
-          working() ||
-          JSON.stringify(chosen()) !== JSON.stringify(fields)
-        )
-          throw Error('病历或草稿发生变化，请重新核对。')
-        await execute({ visit, fields, mode })
-      },
-      'primary',
-    ),
-  ])
+    visit = bound.id
+  if (!Object.keys(fields).length) return status('请先勾选至少一个有内容的字段。', true)
+  await call('reportPreview', { visit, fields, state })
+  status('已打开病历预览。请核对后导出 Word/PDF，或选择 DSH 自动填写。')
 })
 bind('undo', () =>
   confirmAction('撤销上次填写？', '仅撤销本次患者最近一次由助手写入、且之后未修改的字段。', '撤销填写', () =>
