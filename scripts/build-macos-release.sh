@@ -36,6 +36,7 @@ mac_runtime="$package_root/mac-runtime"
 mkdir -p "$mac_runtime"
 cp "$repo_root/runtime/package.json" "$repo_root/runtime/package-lock.json" "$mac_runtime/"
 for arch in arm64 x64; do
+  rm -rf "$runtime_dir/node_modules/electron/dist" "$runtime_dir/node_modules/electron/path.txt"
   npm_config_arch="$arch" node "$runtime_dir/node_modules/electron/install.js"
   cp -R "$runtime_dir/node_modules/electron/dist" "$mac_runtime/electron-$arch"
 done
@@ -66,8 +67,11 @@ done
 for arch in arm64 x64; do
   app="$mac_runtime/electron-$arch/Electron.app/Contents/MacOS/Electron"
   [[ -x "$app" ]] || { echo "Missing Electron executable: $app" >&2; exit 1; }
-  macho_arch="$arch"
-  [[ "$arch" == "x64" ]] && macho_arch="x86_64"
+  if [[ "$arch" == "x64" ]]; then
+    macho_arch="x86_64"
+  else
+    macho_arch="$arch"
+  fi
   lipo "$app" -verify_arch "$macho_arch"
 done
 
