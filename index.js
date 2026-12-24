@@ -33,7 +33,7 @@ export function apply(ctx) {
     owner = null
   }
   ctx.effect(() => dispose)
-  ctx.commands.register({
+  const command = {
     definitionId: 'dsh-plugin-clinic-lab',
     name: 'clinic',
     description: '打开门诊听记 · 眼科仿真工作站与病历悬浮窗',
@@ -41,7 +41,8 @@ export function apply(ctx) {
       if (rawInput?.trim())
         return { kind: 'error', text: '请直接输入 /clinic，模拟问诊内容请在本地浮窗内录入。' }
       if (child) {
-        if (owner !== agent) return { kind: 'error', text: '其他会话正在使用门诊听记，请先结束当前仿真。' }
+        if (agent && owner && owner !== agent)
+          return { kind: 'error', text: '其他会话正在使用门诊听记，请先结束当前仿真。' }
         child.stdio[3].write('{"event":"show"}\n')
         return { kind: 'success', text: '已唤起门诊听记。' }
       }
@@ -53,8 +54,8 @@ export function apply(ctx) {
           stdio: ['ignore', 'pipe', 'ignore', 'pipe'],
         })
         child = proc
-        owner = agent
-        const route = agent.model?.current?.() || agent.options || {}
+        owner = agent || null
+        const route = agent?.model?.current?.() || agent?.options || {}
         const model = route.provider && route.model ? { provider: route.provider, model: route.model } : null
         const send = (obj) => {
           if (child === proc && proc.stdio[3].writable) proc.stdio[3].write(JSON.stringify(obj) + '\n')
@@ -113,7 +114,7 @@ export function apply(ctx) {
                 event: 'connected',
                 model,
                 speech: localSpeech(ctx)?.preparation.phase || null,
-                cua: !!isolatedCUA.launcher() && !!ctx.get('tools')?.get('cua_run_code', agent),
+                cua: !!agent && !!isolatedCUA.launcher() && !!ctx.get('tools')?.get('cua_run_code', agent),
               })
               return
             }
@@ -141,6 +142,7 @@ export function apply(ctx) {
                 const value = await stt.transcribe(spec, signal)
                 send({ id: q.id, value: value.text })
               } else if (q.action === 'cua') {
+                if (!agent) throw Error('侧栏启动未绑定会话，电脑操作请使用仿真前端。')
                 const { visit, key, before, after } = q
                 if (
                   !/^DEMO-00[123]$/.test(visit) ||
@@ -202,7 +204,40 @@ export function apply(ctx) {
         return { kind: 'error', text: '门诊听记启动失败，请检查运行环境。' }
       }
     },
-  })
+  }
+  ctx.commands.register(command)
+
+  if (typeof ctx.inject === 'function')
+    ctx.inject(['webServer'], (webCtx) => {
+      webCtx.effect(
+        () =>
+          webCtx.webServer.register({
+            kind: 'exact',
+            path: '/clinic-lab/api',
+            handler: async (req, res) => {
+              const send = (status, value) => {
+                res.writeHead(status, {
+                  'Content-Type': 'application/json; charset=utf-8',
+                  'Cache-Control': 'no-store',
+                })
+                res.end(JSON.stringify(value))
+              }
+              if (req.method !== 'POST') {
+                res.setHeader('Allow', 'POST')
+                return send(405, { ok: false, error: '仅支持 POST。' })
+              }
+              try {
+                const result = await command.handler({ agent: null, rawInput: '' })
+                if (result.kind === 'error') return send(200, { ok: false, error: result.text })
+                return send(200, { ok: true, running: true, message: result.text })
+              } catch (error) {
+                return send(500, { ok: false, error: String(error?.message || error).slice(0, 180) })
+              }
+            },
+          }),
+        'clinic-lab: DSH UI launcher',
+      )
+    })
 }
 
 function localSpeech(ctx) {

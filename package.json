@@ -1,13 +1,14 @@
 {
   "name": "dsh-plugin-clinic-lab",
   "version": "0.1.0",
-  "description": "门诊听记 · 眼科仿真。用 /clinic 打开工作站和悬浮助手，试听、审阅、确认后逐栏填写。",
+  "description": "门诊听记 · 眼科仿真。点击 DSH 侧栏按钮或 /clinic 打开工作站和悬浮助手，试听、审阅、确认后逐栏填写。",
   "private": true,
   "icon": "./icon.svg",
   "type": "module",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
+    "./client": "./plugin/dsh-client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./cordis.patch.yml": "./cordis.patch.yml",
@@ -16,6 +17,12 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
     }
   },
   "scripts": {
