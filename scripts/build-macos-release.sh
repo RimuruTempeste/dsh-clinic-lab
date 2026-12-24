@@ -24,30 +24,44 @@ done < <(git -C "$repo_root" -c core.quotepath=false ls-files -z --cached --othe
 
 cp "$repo_root/先读我-macOS.txt" "$package_root/先读我.txt"
 
-for arch in arm64 x64; do
-  runtime_dir="$runtime_root/$arch"
-  mkdir -p "$runtime_dir"
-  cp "$repo_root/runtime/package.json" "$repo_root/runtime/package-lock.json" "$runtime_dir/"
-  (
-    cd "$runtime_dir"
-    npm_config_arch="$arch" npm_config_target_arch="$arch" \
-      npm ci --no-audit --no-fund --ignore-scripts
-  )
-  npm_config_arch="$arch" npm_config_target_arch="$arch" \
-    node "$runtime_dir/node_modules/electron/install.js"
-done
+runtime_dir="$runtime_root/shared"
+mkdir -p "$runtime_dir"
+cp "$repo_root/runtime/package.json" "$repo_root/runtime/package-lock.json" "$runtime_dir/"
+(
+  cd "$runtime_dir"
+  npm ci --no-audit --no-fund --ignore-scripts
+)
 
 mac_runtime="$package_root/mac-runtime"
 mkdir -p "$mac_runtime"
 cp "$repo_root/runtime/package.json" "$repo_root/runtime/package-lock.json" "$mac_runtime/"
-cp -R "$runtime_root/arm64/node_modules" "$mac_runtime/node_modules"
-cp -R "$runtime_root/arm64/node_modules/electron/dist" "$mac_runtime/electron-arm64"
-cp -R "$runtime_root/x64/node_modules/electron/dist" "$mac_runtime/electron-x64"
-cp -R "$runtime_root/x64/node_modules/sherpa-onnx-darwin-x64" "$mac_runtime/node_modules/"
+for arch in arm64 x64; do
+  npm_config_arch="$arch" node "$runtime_dir/node_modules/electron/install.js"
+  cp -R "$runtime_dir/node_modules/electron/dist" "$mac_runtime/electron-$arch"
+done
+
+cp -R "$runtime_dir/node_modules" "$mac_runtime/node_modules"
 
 # Electron executables live in their architecture directories; the shared tree only
 # needs the JavaScript modules and both sherpa-onnx native packages.
 rm -rf "$mac_runtime/node_modules/electron"
+
+sherpa_version="$(
+  node -p "require('$repo_root/runtime/package-lock.json').packages['node_modules/sherpa-onnx-node'].optionalDependencies['sherpa-onnx-darwin-arm64']"
+)"
+pack_root="$build_root/npm-packages"
+mkdir -p "$pack_root"
+for arch in arm64 x64; do
+  package_name="sherpa-onnx-darwin-$arch"
+  package_file="$(
+    cd "$runtime_dir"
+    npm pack "$package_name@$sherpa_version" --pack-destination "$pack_root" --silent
+  )"
+  target="$mac_runtime/node_modules/$package_name"
+  rm -rf "$target"
+  mkdir -p "$target"
+  tar -xzf "$pack_root/$package_file" --strip-components=1 -C "$target"
+done
 
 for arch in arm64 x64; do
   app="$mac_runtime/electron-$arch/Electron.app/Contents/MacOS/Electron"
