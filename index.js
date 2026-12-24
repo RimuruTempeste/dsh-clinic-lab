@@ -55,8 +55,9 @@ export function apply(ctx) {
         })
         child = proc
         owner = agent || null
-        const route = agent?.model?.current?.() || agent?.options || {}
-        const model = route.provider && route.model ? { provider: route.provider, model: route.model } : null
+        let boundAgent = agent || null
+        let route = boundAgent?.model?.current?.() || boundAgent?.options || {}
+        let model = route.provider && route.model ? { provider: route.provider, model: route.model } : null
         const send = (obj) => {
           if (child === proc && proc.stdio[3].writable) proc.stdio[3].write(JSON.stringify(obj) + '\n')
         }
@@ -114,7 +115,10 @@ export function apply(ctx) {
                 event: 'connected',
                 model,
                 speech: localSpeech(ctx)?.preparation.phase || null,
-                cua: !!agent && !!isolatedCUA.launcher() && !!ctx.get('tools')?.get('cua_run_code', agent),
+                cua:
+                  !!boundAgent &&
+                  !!isolatedCUA.launcher() &&
+                  !!ctx.get('tools')?.get('cua_run_code', boundAgent),
               })
               return
             }
@@ -141,8 +145,34 @@ export function apply(ctx) {
                 if (spec.provider.info.location !== 'host-local') throw Error('只允许本地转写。')
                 const value = await stt.transcribe(spec, signal)
                 send({ id: q.id, value: value.text })
+              } else if (q.action === 'bindModel') {
+                const registry = ctx.get('agents') || ctx.agents,
+                  live = registry?.list?.() || [],
+                  target =
+                    boundAgent && live.includes(boundAgent)
+                      ? boundAgent
+                      : live.length === 1
+                        ? live[0]
+                        : null
+                if (!target) {
+                  if (!live.length)
+                    throw Error('当前没有活动的 DSH 会话。请先打开一个会话，再点击绑定。')
+                  throw Error('当前有 ' + live.length + ' 个活动 DSH 会话，无法确定要绑定哪一个。请只保留目标会话后重试。')
+                }
+                route = target.model?.current?.() || target.options || {}
+                if (!route.provider || !route.model) throw Error('当前 DSH 会话尚未选择可用的语言模型。')
+                boundAgent = target
+                owner = target
+                model = { provider: route.provider, model: route.model }
+                send({
+                  event: 'connected',
+                  model,
+                  speech: localSpeech(ctx)?.preparation.phase || null,
+                  cua: !!isolatedCUA.launcher() && !!ctx.get('tools')?.get('cua_run_code', target),
+                })
+                send({ id: q.id, value: model })
               } else if (q.action === 'cua') {
-                if (!agent) throw Error('侧栏启动未绑定会话，电脑操作请使用仿真前端。')
+                if (!boundAgent) throw Error('侧栏启动未绑定会话，电脑操作请使用仿真前端。')
                 const { visit, key, before, after } = q
                 if (
                   !/^DEMO-00[123]$/.test(visit) ||
@@ -155,7 +185,7 @@ export function apply(ctx) {
                   throw Error('非预期的仿真字段。')
                 const ok = await cua.viaHarness(
                   ctx,
-                  agent,
+                  boundAgent,
                   { pid: proc.pid, os: process.platform, visit, name: controls.labels[key], before, after },
                   signal,
                   connection,

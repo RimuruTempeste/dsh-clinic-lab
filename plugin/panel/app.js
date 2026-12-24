@@ -5,6 +5,7 @@ const icon = {
   mic: 'M9 5a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M9 22h6',
   pin: 'M9 3h6l-1 8 4 3v1H6v-1l4-3z M12 15v7 M7 3h10',
   up: 'M12 15V3m-5 5 5-5 5 5 M4 15v5h16v-5',
+  help: 'M9.5 9a2.7 2.7 0 1 1 4.7 1.8c-1 .8-1.8 1.3-1.8 2.7 M12 17.5h.01 M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0',
   settings: 'M3 7h4m4 0h10M3 17h10m4 0h4 M7 5v4h4V5z M13 15v4h4v-4z',
   close: 'M5 5l14 14 M19 5 5 19',
   fold: 'M4 12h16',
@@ -55,6 +56,7 @@ const bind = (id, fn) => ($(id).onclick = () => guard(fn))
 function modal(title, content, actions = []) {
   const d = $('modal')
   if (d.open) d.close()
+  d.classList.remove('settings-modal', 'help-modal')
   d.querySelector('h3').textContent = title
   $('detail').replaceChildren(...content)
   $('choices').replaceChildren(...actions)
@@ -63,6 +65,7 @@ function modal(title, content, actions = []) {
 }
 function close() {
   $('modal').close()
+  settingsUi = null
 }
 bind('dismiss', close)
 function confirmAction(title, message, yes, act) {
@@ -100,7 +103,7 @@ let info,
   draft,
   mode = 'dom',
   engine = 'local',
-  group = true,
+  group = false,
   turns = [],
   busy = false,
   locked = false,
@@ -453,17 +456,17 @@ bind('extract', async () => {
 })
 bind('ai', () =>
   confirmAction(
-    '发送模拟文本至 DSH？',
+    '发送模拟文本至模型？',
     '将把当前转写发给 ' +
-      info.model.provider +
+      (info.llm?.name || info.model.provider) +
       ' / ' +
       info.model.model +
-      '。可能产生费用并留下请求记录。请勿发送真实患者资料。',
+      '。可能产生费用并留下请求记录。本次仅在点击后发送，请勿发送真实患者资料。',
     '仅发送本次文本',
     async () => {
       building = true
       update()
-      status('DSH 正在核对…')
+      status('模型正在核对与纠错…')
       try {
         await summarize(true)
         tab('draft')
@@ -690,7 +693,7 @@ function enqueue(samples, start) {
   update()
   queue = queue.then(async () => {
     try {
-      status('本地转写中 · ' + clock(start))
+      status('语音转写中 · ' + clock(start))
       const { text, speaker } = await call('recognize', { samples, engine, group })
       if (!text) throw Error('未识别出文字。')
       if (text) {
@@ -771,16 +774,28 @@ async function stopRecording() {
   $('record').classList.remove('hot')
   meter()
   update()
-  status(waiting ? '等待本地转写…' : '已停止录音，请核对内容。')
+  status(waiting ? '等待语音转写…' : '已停止录音，请核对内容。')
 }
 function readyToRecord() {
-  if (engine === 'dsh' || info.speechInstalled) return true
+  const config = info.settings?.asr,
+    profile = config?.profiles?.find((item) => item.id === config.activeProfileId),
+    localProfile = config?.localProfiles?.find((item) => item.id === config.activeLocalProfileId)
+  if (
+    (engine === 'local' && localProfile) ||
+    (engine === 'dsh' && ['standby', 'ready'].includes(info.localVoice)) ||
+    (engine === 'api' && profile?.baseUrl && profile?.model)
+  )
+    return true
   modal(
-    '请先准备本地语音模型',
+    '请先完成 ASR 配置',
     [
       make(
         'p',
-        'Mac 请运行「准备语音模型.command」，Windows 请运行 Prepare-Voice.cmd。源码版请运行 npm run setup。完成后重新打开助手，也可先载入示例或粘贴问诊原文。',
+        engine === 'api'
+          ? '当前厂商 ASR 配置不完整。请打开右上角设置，选择供应商并填写有效的 API 地址与模型名称。'
+          : engine === 'dsh'
+            ? '当前 DSH 本地语音尚未就绪。请从启用了本地 SenseVoice 的 DSH 会话启动，或在助手设置中改用本地模型/厂商 API。'
+            : '当前没有可用的本地 ASR 模型档案。请打开右上角设置，选择或添加本地模型，或改用厂商 API。',
       ),
     ],
     [button('知道了', close, 'primary')],
@@ -829,81 +844,829 @@ $('audioFile').onchange = () => {
     }),
   )
 }
-bind('settings', () => {
-  const input = selector(
-    [
-      ['local', '助手本地 · SenseVoice'],
-      ['dsh', 'DSH 本地 · SenseVoice'],
-    ],
-    engine,
-  )
-  const motion = selector(
-    [
-      ['dom', '仿真前端 · 文本输入'],
-      ['cua', 'DSH 自动电脑操作 · 实验性'],
-    ],
-    mode,
-  )
-  const grouping = selector(
-    [
-      ['yes', '分组后手动确认医患身份'],
-      ['no', '不做声音分组'],
-    ],
-    group ? 'yes' : 'no',
-  )
-  input.options[1].disabled = !['standby', 'ready'].includes(info.localVoice)
-  motion.options[1].disabled = !info.cua
-  grouping.disabled = !info.speakers
-  const body = [
-    make('label', '转写引擎'),
-    input,
-    make(
-      'p',
-      input.options[1].disabled
-        ? 'DSH 本地引擎未就绪。请从已启用本地模型的 DSH 会话启动。'
-        : '两种模式均在本地转写，不自动转到云端。',
-      'sub',
-    ),
-    make('label', '说话人分组'),
-    grouping,
-    make(
-      'p',
-      info.speakers ? '仅适用于单人轮流说话的两人录音，短句和相近声音可能无法区分。' : '未安装可选分组模型。',
-      'sub',
-    ),
-    make('label', '填写方式'),
-    motion,
-    make(
-      'p',
-      info.cua
-        ? '使用 DSH 独立服务，仅定位仿真工作站。系统需授权，服务可能记录工具调用。'
-        : '如需体验内置电脑操作，请在 DSH 标准模式中开启对应插件并用 /clinic 启动。',
-      'sub',
-    ),
-    make('p', '音频与草稿只保留在本次接诊中。参考书留在本机。诊断、处置、处方和签名由医生手动处理。', 'sub'),
+function helpSection(title, content, open = false) {
+  const section = document.createElement('details'),
+    body = make('div', undefined, 'help-section-body')
+  section.className = 'help-section'
+  section.open = open
+  section.append(make('summary', title))
+  for (const item of content) body.append(typeof item === 'string' ? make('p', item) : item)
+  section.append(body)
+  return section
+}
+function helpSteps(items) {
+  const list = make('ol', undefined, 'help-steps')
+  for (const item of items) list.append(make('li', item))
+  return list
+}
+function showHelp() {
+  const asr = info?.settings?.asr,
+    local = asr?.localProfiles?.find((item) => item.id === asr.activeLocalProfileId),
+    api = asr?.profiles?.find((item) => item.id === asr.activeProfileId),
+    asrText =
+      asr?.mode === 'local'
+        ? '本地模型 · ' + (local?.name || '未选择')
+        : asr?.mode === 'dsh'
+          ? 'DSH 本地语音'
+          : asr?.mode === 'api'
+            ? '厂商 API · ' + (api?.name || '未选择')
+            : '尚未配置',
+    llmText = info?.llm?.ready
+      ? info.llm.name + ' · ' + info.llm.provider + ' / ' + info.llm.model
+      : '尚未绑定可用模型，可在 LLM 设置中绑定 DSH 会话或配置 API',
+    statusCard = make('div', undefined, 'help-status'),
+    content = [
+      helpSection(
+        '一分钟开始',
+        [
+          helpSteps([
+            '从 DSH 左侧栏点击“门诊听记”，或在标准会话输入 /clinic。再次点击会唤起已经打开的窗口。',
+            '先核对顶部的模拟患者和门诊号。不同患者之间请点击“新接诊”重新绑定，避免写错病历。',
+            '点击“载入示例”体验文字流程，也可以点击“开始录音”或“导入录音”。首次使用麦克风时允许系统权限。',
+            '在“问诊原文”中核对转写、修改明显错误；在“病历草稿”中查看六栏内容、核对提醒和每一栏的原话依据。',
+            '勾选“病历上预览”。绿色文字只是临时预览，不会写入病历。',
+            '确认后点击“确认填写”。助手逐栏写入并回读成功数量；按 Esc 可中止后续动作，已经写入的内容需要单独撤销。',
+          ]),
+          make('p', '填写后如果医生没有改动这一批字段，可点击“撤销填写”整批恢复；只要有人工修改，整批撤销会被阻止。'),
+        ],
+        true,
+      ),
+      helpSection('配置语音识别 ASR', [
+        make('p', '点击标题栏的设置图标，进入“语音识别 ASR”。有三种来源：'),
+        helpSteps([
+          '本地模型：适合离线使用。可以添加 SenseVoice、Paraformer、Whisper、Transducer/Zipformer。填写模型目录和组件文件后，点击“测试当前配置”检查路径和格式。',
+          'Qwen3-ASR：选择“Qwen3-ASR（本地 Python）”预设，填写完整模型目录和安装了 torch、qwen-asr 的专用 Python 解释器。CPU 建议 float32；支持 CUDA 的环境可选 GPU 精度。',
+          'DSH 本地语音：复用 DSH 已准备的本地 SenseVoice。',
+          '厂商 API：添加 OpenAI 兼容供应商，填写 API 地址、模型、语言和 API Key。启用后每个录音分段会发送到该服务。',
+        ]),
+        make('p', 'API Key 使用系统安全存储加密，页面只显示“已保存”和末四位提示。“测试当前配置”不会发送病历文本：本地模型检查文件或加载模型，厂商接口只发送 1 秒静音。'),
+      ]),
+      helpSection('配置语言模型 LLM', [
+        helpSteps([
+          '默认使用 DSH 当前会话模型。点击“绑定当前 DSH 会话模型”，助手会读取当前活动会话使用的模型，无需再输入 /clinic。',
+          '如果同时存在多个活动 DSH 会话，绑定按钮会停止并要求只保留目标会话，避免绑到错误会话。',
+          '也可以切换到“OpenAI 兼容 API”，添加 DeepSeek、OpenAI、本地 Ollama/vLLM 或自定义供应商。',
+          '模型用于原文核对、眼别与否定纠错、生成填写建议。点击“用模型复核”后仍需再次确认才会把当前模拟文本发送给外部服务。',
+        ]),
+        make('p', '模型只能补充原话中有依据的缺项，不能凭一条无关原文编造字段，也不负责诊断、处方或签名。'),
+      ]),
+      helpSection('填写边界与隐私', [
+        make('p', '助手只允许填写主诉、现病史、既往史、过敏史、体格检查、辅助检查结果六栏。诊断、处置、处方和签名始终由医生手动完成。'),
+        helpSteps([
+          '患者身份不匹配、目标控件不唯一、已有原文或页面出现弹框时，填写会停止。',
+          '眼别、数字、单位、否定和改口必须结合原话核对；不确定内容会留空或提示，而不是猜测。',
+          '本项目仅供仿真演练。导入真实录音、病历或身份信息前，必须获得医院批准并完成隐私评审。',
+          '标题栏图钉锁定窗口位置；再次点击解锁。右侧设置图标管理 ASR/LLM，问号打开本帮助。',
+        ]),
+      ]),
+      helpSection('常见问题', [
+        make('p', '点击启动按钮没有窗口：确认 DSH 插件已启用；仍无反应时重启 DSH。'),
+        make('p', '录音不可用：打开设置检查当前 ASR 来源，并点击“测试当前配置”。本地模型还要确认模型目录、组件文件名和运行设备。'),
+        make('p', 'Qwen3-ASR 加载失败：确认模型目录包含 config.json 和 model.safetensors，Python 环境能导入 torch 与 qwen_asr。'),
+        make('p', '模型复核按钮不可用：在 LLM 设置中绑定当前 DSH 会话，或保存一个完整的兼容 API 配置。'),
+        make('p', '转写正确但草稿不完整：当前本地规则仍可能漏掉口语表达。请先修改问诊原文，再重新生成草稿，必要时使用模型复核并逐项确认。'),
+      ]),
+    ]
+  statusCard.append(make('b', '当前配置'), make('p', 'ASR：' + asrText), make('p', 'LLM：' + llmText))
+  content.unshift(statusCard)
+  modal('使用帮助', content, [button('知道了', close, 'primary')])
+  $('modal').classList.add('help-modal')
+}
+bind('help', showHelp)
+
+const asrPresets = [
+    { name: 'OpenAI Whisper', baseUrl: 'https://api.openai.com/v1', model: 'whisper-1', language: 'zh' },
+    { name: 'Groq Whisper', baseUrl: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo', language: 'zh' },
+    {
+      name: '硅基流动 SenseVoice',
+      baseUrl: 'https://api.siliconflow.cn/v1',
+      model: 'FunAudioLLM/SenseVoiceSmall',
+      language: 'zh',
+    },
+    { name: '自定义 ASR', baseUrl: '', model: '', language: 'zh' },
+  ],
+  llmPresets = [
+    { name: 'DeepSeek API', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    { name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
+    { name: '本地兼容服务', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+    { name: '自定义模型', baseUrl: '', model: '' },
+  ],
+  localAsrPresets = [
+    {
+      name: '内置 SenseVoiceSmall',
+      modelType: 'sensevoice',
+      modelDir: '',
+      modelFile: 'model.int8.onnx',
+      tokensFile: 'tokens.txt',
+      language: 'zh',
+      threads: 3,
+      provider: 'cpu',
+      useInverseTextNormalization: true,
+    },
+    {
+      name: 'Paraformer',
+      modelType: 'paraformer',
+      modelDir: '',
+      modelFile: 'model.onnx',
+      tokensFile: 'tokens.txt',
+      language: 'zh',
+      threads: 3,
+      provider: 'cpu',
+    },
+    {
+      name: 'Whisper ONNX',
+      modelType: 'whisper',
+      modelDir: '',
+      encoderFile: 'encoder.onnx',
+      decoderFile: 'decoder.onnx',
+      language: 'zh',
+      threads: 3,
+      provider: 'cpu',
+      task: 'transcribe',
+      tailPaddings: 1000,
+    },
+    {
+      name: 'Zipformer Transducer',
+      modelType: 'transducer',
+      modelDir: '',
+      encoderFile: 'encoder.onnx',
+      decoderFile: 'decoder.onnx',
+      joinerFile: 'joiner.onnx',
+      tokensFile: 'tokens.txt',
+      language: 'zh',
+      threads: 3,
+      provider: 'cpu',
+    },
+    {
+      name: 'Qwen3-ASR（本地 Python）',
+      modelType: 'qwen3-asr',
+      modelDir: '',
+      pythonPath: '',
+      language: 'zh',
+      provider: 'cpu',
+      dtype: 'float32',
+      threads: 4,
+      maxNewTokens: 512,
+    },
+  ],
+  asrLanguages = [
+    ['zh', '中文'],
+    ['auto', '自动检测'],
+    ['en', '英语'],
+    ['yue', '粤语'],
+    ['ja', '日语'],
+    ['ko', '韩语'],
   ]
-  modal('助手设置', body, [
-    button(
-      '完成',
-      () => {
-        engine = input.value
-        mode = motion.value
-        group = grouping.value === 'yes'
-        close()
-        voiceNote()
-        status(motion.selectedOptions[0].textContent)
-      },
-      'primary',
+let settingsUi
+
+function profileKey() {
+  return 'provider-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7)
+}
+function settingsField(label, control, hint) {
+  const wrap = make('div', undefined, 'settings-field')
+  wrap.append(make('label', label), control)
+  if (hint) wrap.append(make('small', hint))
+  return wrap
+}
+function inputControl(value, type = 'text', placeholder = '') {
+  const input = make('input')
+  input.type = type
+  input.value = value ?? ''
+  input.placeholder = placeholder
+  input.autocomplete = 'off'
+  input.spellcheck = false
+  return input
+}
+function settingsTabs() {
+  const tabs = make('div', undefined, 'settings-tabs'),
+    asr = make('button', '语音识别 ASR', 'settings-tab' + (settingsUi.tab === 'asr' ? ' active' : '')),
+    llm = make('button', '语言模型 LLM', 'settings-tab' + (settingsUi.tab === 'llm' ? ' active' : ''))
+  for (const tab of [asr, llm]) tab.type = 'button'
+  asr.onclick = () => {
+    settingsUi.tab = 'asr'
+    renderSettings()
+  }
+  llm.onclick = () => {
+    settingsUi.tab = 'llm'
+    renderSettings()
+  }
+  tabs.append(asr, llm)
+  return tabs
+}
+function modeCard({ value, title, desc, active, onClick }) {
+  const card = make('button', undefined, 'provider-mode' + (active ? ' active' : ''))
+  card.type = 'button'
+  card.setAttribute('aria-pressed', String(active))
+  card.append(make('b', title), make('span', desc))
+  card.onclick = onClick
+  return card
+}
+function activeProfile(kind) {
+  const section = settingsUi.draft[kind]
+  return section.profiles.find((item) => item.id === section.activeProfileId) || section.profiles[0]
+}
+function updateProvider(kind, id, key, value) {
+  const profile = settingsUi.draft[kind].profiles.find((item) => item.id === id)
+  if (!profile) return
+  profile[key] = value
+  if (key === 'apiKey' && value) profile.clearKey = false
+}
+function addProvider(kind, preset) {
+  const profile = { ...preset, id: profileKey(), apiKey: '', hasKey: false, keyHint: '' }
+  settingsUi.draft[kind].profiles.push(profile)
+  settingsUi.draft[kind].activeProfileId = profile.id
+  settingsUi.edit[kind] = profile.id
+}
+function deleteProvider(kind, id) {
+  const section = settingsUi.draft[kind]
+  section.profiles = section.profiles.filter((item) => item.id !== id)
+  if (section.activeProfileId === id) section.activeProfileId = section.profiles[0]?.id || ''
+  if (settingsUi.edit[kind] === id) settingsUi.edit[kind] = section.activeProfileId
+}
+function profileManager(kind) {
+  const section = settingsUi.draft[kind],
+    box = make('div', undefined, 'settings-profiles'),
+    list = make('div', undefined, 'settings-provider-list')
+  if (!section.profiles.some((item) => item.id === settingsUi.edit[kind]))
+    settingsUi.edit[kind] = section.activeProfileId || section.profiles[0]?.id || ''
+  for (const profile of section.profiles) {
+    const active = profile.id === section.activeProfileId,
+      selected = profile.id === settingsUi.edit[kind],
+      row = make('button', undefined, 'settings-provider' + (selected ? ' selected' : '') + (active ? ' active' : ''))
+    row.type = 'button'
+    row.append(
+      make('b', profile.name || '未命名供应商'),
+      make('span', (profile.model || '未填写模型') + (profile.hasKey ? ' · 密钥已保存' : '')),
+    )
+    if (active) row.append(make('em', '当前'))
+    row.onclick = () => {
+      section.activeProfileId = profile.id
+      settingsUi.edit[kind] = profile.id
+      renderSettings()
+    }
+    list.append(row)
+  }
+  if (!section.profiles.length) list.append(make('p', '还没有 API 供应商配置。请选择一个预设添加。', 'sub'))
+  const presets = make('div', undefined, 'preset-row')
+  presets.append(make('span', '添加供应商'))
+  for (const preset of kind === 'asr' ? asrPresets : llmPresets) {
+    const add = make('button', preset.name, 'preset-chip')
+    add.type = 'button'
+    add.onclick = () => {
+      addProvider(kind, preset)
+      renderSettings()
+    }
+    presets.append(add)
+  }
+  box.append(list, presets)
+  const profile = section.profiles.find((item) => item.id === settingsUi.edit[kind])
+  if (!profile) return box
+  const form = make('div', undefined, 'settings-provider-form'),
+    name = inputControl(profile.name, 'text', '例如：院内语音服务'),
+    baseUrl = inputControl(profile.baseUrl, 'url', 'https://api.example.com/v1'),
+    model = inputControl(profile.model, 'text', '供应商的模型名称'),
+    apiKey = inputControl('', 'password', profile.hasKey ? '已保存 ' + profile.keyHint + '，留空不修改' : '可留空（本地无鉴权服务）')
+  name.oninput = () => updateProvider(kind, profile.id, 'name', name.value)
+  baseUrl.oninput = () => updateProvider(kind, profile.id, 'baseUrl', baseUrl.value)
+  model.oninput = () => updateProvider(kind, profile.id, 'model', model.value)
+  apiKey.oninput = () => updateProvider(kind, profile.id, 'apiKey', apiKey.value)
+  form.append(
+    settingsField('显示名称', name),
+    settingsField('API 地址', baseUrl, '填写到 /v1 等版本前缀；兼容接口会自动补全对应路径。'),
+    settingsField('模型名称', model),
+  )
+  let language
+  if (kind === 'asr') {
+    language = selector(asrLanguages, profile.language || 'zh')
+    language.onchange = () => updateProvider('asr', profile.id, 'language', language.value)
+    form.append(settingsField('识别语言', language))
+  }
+  form.append(
+    settingsField(
+      'API Key',
+      apiKey,
+      profile.clearKey
+        ? '保存后将清除已存密钥。'
+        : profile.hasKey
+          ? '密钥已使用系统安全存储加密，页面不会显示明文。'
+          : '仅保存在本机；会以 Bearer 方式发送给该供应商。',
     ),
-  ])
+  )
+  const actions = make('div', undefined, 'settings-inline-actions')
+  if (profile.hasKey) {
+    const clear = button(
+      '清除已存密钥',
+      () => {
+        profile.clearKey = true
+        profile.hasKey = false
+        profile.apiKey = ''
+        renderSettings()
+      },
+      'link danger',
+    )
+    actions.append(clear)
+  }
+  const remove = make('button', '删除此供应商', 'link danger')
+  remove.type = 'button'
+  remove.onclick = () => {
+    deleteProvider(kind, profile.id)
+    renderSettings()
+  }
+  actions.append(remove)
+  form.append(actions)
+  box.append(form)
+  return box
+}
+function addLocalProfile(preset) {
+  const profile = {
+    ...preset,
+    id: profileKey(),
+    builtIn: false,
+  }
+  settingsUi.draft.asr.localProfiles.push(profile)
+  settingsUi.draft.asr.activeLocalProfileId = profile.id
+  settingsUi.edit.local = profile.id
+}
+function deleteLocalProfile(id) {
+  const section = settingsUi.draft.asr,
+    profile = section.localProfiles.find((item) => item.id === id)
+  if (profile?.builtIn) return
+  section.localProfiles = section.localProfiles.filter((item) => item.id !== id)
+  if (section.activeLocalProfileId === id) section.activeLocalProfileId = section.localProfiles[0]?.id || ''
+  if (settingsUi.edit.local === id) settingsUi.edit.local = section.activeLocalProfileId
+}
+function localProfileManager() {
+  const section = settingsUi.draft.asr,
+    box = make('div', undefined, 'settings-profiles local-models'),
+    list = make('div', undefined, 'settings-provider-list'),
+    typeNames = {
+      sensevoice: 'SenseVoice',
+      whisper: 'Whisper',
+      paraformer: 'Paraformer',
+      transducer: 'Transducer',
+      'qwen3-asr': 'Qwen3-ASR',
+    }
+  if (!section.localProfiles?.some((item) => item.id === settingsUi.edit.local))
+    settingsUi.edit.local = section.activeLocalProfileId || section.localProfiles?.[0]?.id || ''
+  for (const profile of section.localProfiles || []) {
+    const active = profile.id === section.activeLocalProfileId,
+      selected = profile.id === settingsUi.edit.local,
+      row = make('button', undefined, 'settings-provider' + (selected ? ' selected' : '') + (active ? ' active' : ''))
+    row.type = 'button'
+    row.append(
+      make('b', profile.name || '未命名本地模型'),
+      make('span', (typeNames[profile.modelType] || profile.modelType) + ' · ' + profile.provider.toUpperCase()),
+    )
+    if (active) row.append(make('em', '当前'))
+    row.onclick = () => {
+      settingsUi.draft.asr.activeLocalProfileId = profile.id
+      settingsUi.edit.local = profile.id
+      renderSettings()
+    }
+    list.append(row)
+  }
+  const presets = make('div', undefined, 'preset-row')
+  presets.append(make('span', '添加本地模型'))
+  for (const preset of localAsrPresets) {
+    const add = make('button', preset.name, 'preset-chip')
+    add.type = 'button'
+    add.onclick = () => {
+      addLocalProfile(preset)
+      renderSettings()
+    }
+    presets.append(add)
+  }
+  box.append(list, presets)
+  const profile = settingsUi.draft.asr.localProfiles.find((item) => item.id === settingsUi.edit.local)
+  if (!profile) return box
+  const update = (key, value) => {
+      profile[key] = value
+    },
+    form = make('div', undefined, 'settings-provider-form'),
+    name = inputControl(profile.name, 'text', '例如：院内眼科专科模型'),
+    modelDir = inputControl(profile.modelDir, 'text', '留空使用助手内置模型目录'),
+    threads = inputControl(profile.threads, 'number'),
+    provider = selector(
+      [
+        ['cpu', 'CPU'],
+        ['cuda', 'CUDA（需要匹配的 ONNX Runtime）'],
+      ],
+      profile.provider || 'cpu',
+    ),
+    modelType = selector(
+      [
+        ['sensevoice', 'SenseVoice'],
+        ['paraformer', 'Paraformer'],
+        ['whisper', 'Whisper'],
+        ['transducer', 'Transducer / Zipformer'],
+        ['qwen3-asr', 'Qwen3-ASR（Transformers 本地 Python）'],
+      ],
+      profile.modelType || 'sensevoice',
+    )
+  name.oninput = () => update('name', name.value)
+  modelDir.oninput = () => update('modelDir', modelDir.value)
+  threads.min = 1
+  threads.max = 16
+  threads.oninput = () => update('threads', threads.value)
+  provider.onchange = () => update('provider', provider.value)
+  modelType.onchange = () => {
+    update('modelType', modelType.value)
+    renderSettings()
+  }
+  const directoryRow = line(modelDir, button('选择目录', async () => {
+    const chosen = await call('chooseModelDir')
+    if (chosen) {
+      profile.modelDir = chosen
+      renderSettings()
+    }
+  }, 'outline compact'))
+  const commonFields = [settingsField('显示名称', name)]
+  if (profile.modelType !== 'qwen3-asr')
+    commonFields.push(
+      settingsField(
+        '模型目录',
+        directoryRow,
+        '可填绝对路径；内置模型目录可留空。组件文件可以是相对模型目录的文件名，也可直接填写绝对路径。',
+      ),
+    )
+  commonFields.push(
+    settingsField('模型类型', modelType),
+    settingsField('运行设备', provider),
+    settingsField('推理线程', threads, 'CPU 建议 2～8；CUDA 需要系统实际安装对应运行库。'),
+  )
+  form.append(...commonFields)
+  const fileField = (label, key, placeholder) => {
+    const input = inputControl(profile[key] || '', 'text', placeholder)
+    input.oninput = () => update(key, input.value)
+    return settingsField(label, input)
+  }
+  if (profile.modelType === 'sensevoice') {
+    const language = selector(asrLanguages, profile.language || 'zh'),
+      itn = make('input')
+    itn.type = 'checkbox'
+    itn.checked = profile.useInverseTextNormalization !== false
+    language.onchange = () => update('language', language.value)
+    itn.onchange = () => update('useInverseTextNormalization', itn.checked)
+    form.append(
+      fileField('模型文件', 'modelFile', 'model.int8.onnx'),
+      fileField('词表文件', 'tokensFile', 'tokens.txt'),
+      settingsField('识别语言', language),
+      settingsField('逆文本归一化', line(itn, make('span', '把口语数字整理为数字形式')), 'SenseVoice 建议开启。'),
+    )
+  } else if (profile.modelType === 'paraformer') {
+    form.append(
+      fileField('模型文件', 'modelFile', 'model.onnx'),
+      fileField('词表文件', 'tokensFile', 'tokens.txt'),
+    )
+  } else if (profile.modelType === 'whisper') {
+    const language = selector(asrLanguages, profile.language || 'zh'),
+      task = selector(
+        [
+          ['transcribe', '转写为原语言'],
+          ['translate', '翻译为英语'],
+        ],
+        profile.task || 'transcribe',
+      ),
+      tail = inputControl(profile.tailPaddings ?? 1000, 'number')
+    language.onchange = () => update('language', language.value)
+    task.onchange = () => update('task', task.value)
+    tail.min = -1
+    tail.max = 5000
+    tail.oninput = () => update('tailPaddings', tail.value)
+    form.append(
+      fileField('Encoder 文件', 'encoderFile', 'encoder.onnx'),
+      fileField('Decoder 文件', 'decoderFile', 'decoder.onnx'),
+      settingsField('识别语言', language),
+      settingsField('任务', task),
+      settingsField('尾部填充', tail, '通常为 1000；-1 表示使用模型默认值。'),
+    )
+  } else if (profile.modelType === 'transducer') {
+    form.append(
+      fileField('Encoder 文件', 'encoderFile', 'encoder.onnx'),
+      fileField('Decoder 文件', 'decoderFile', 'decoder.onnx'),
+      fileField('Joiner 文件', 'joinerFile', 'joiner.onnx'),
+      fileField('词表文件', 'tokensFile', 'tokens.txt'),
+    )
+  } else if (profile.modelType === 'qwen3-asr') {
+    const python = inputControl(profile.pythonPath || '', 'text', '例如：...\\qwen3-asr\\Scripts\\python.exe'),
+      dtype = selector(
+        [
+          ['float32', 'float32（CPU 推荐）'],
+          ['float16', 'float16'],
+          ['bfloat16', 'bfloat16（较新 GPU 推荐）'],
+        ],
+        profile.dtype || 'float32',
+      ),
+      language = selector(asrLanguages, profile.language || 'zh'),
+      tokens = inputControl(profile.maxNewTokens ?? 512, 'number')
+    python.oninput = () => update('pythonPath', python.value)
+    dtype.onchange = () => update('dtype', dtype.value)
+    language.onchange = () => update('language', language.value)
+    tokens.min = 64
+    tokens.max = 2048
+    tokens.oninput = () => update('maxNewTokens', tokens.value)
+    form.append(
+      settingsField(
+        '模型目录',
+        directoryRow,
+        '必须是完整 Qwen3-ASR 目录，包含 config.json、model.safetensors、tokenizer 与预处理配置。',
+      ),
+      settingsField(
+        'Python 解释器',
+        line(
+          python,
+          button(
+            '选择 Python',
+            async () => {
+              const chosen = await call('choosePythonExe')
+              if (chosen) {
+                profile.pythonPath = chosen
+                renderSettings()
+              }
+            },
+            'outline compact',
+          ),
+        ),
+        '需安装匹配的 PyTorch 与 qwen-asr；模型加载和推理都在该 Python 进程中完成。',
+      ),
+      settingsField('计算精度', dtype),
+      settingsField('识别语言', language),
+      settingsField('最大生成 Token', tokens),
+    )
+  }
+  const actions = make('div', undefined, 'settings-inline-actions'),
+    copy = make('button', '复制为自定义档案', 'link')
+  copy.type = 'button'
+  copy.onclick = () => {
+    const duplicate = { ...profile, id: profileKey(), name: profile.name + ' 副本', builtIn: false }
+    settingsUi.draft.asr.localProfiles.push(duplicate)
+    settingsUi.draft.asr.activeLocalProfileId = duplicate.id
+    settingsUi.edit.local = duplicate.id
+    renderSettings()
+  }
+  actions.append(copy)
+  if (!profile.builtIn) {
+    const remove = make('button', '删除此模型', 'link danger')
+    remove.type = 'button'
+    remove.onclick = () => {
+      deleteLocalProfile(profile.id)
+      renderSettings()
+    }
+    actions.append(remove)
+  }
+  form.append(actions)
+  box.append(form)
+  return box
+}
+function asrSettingsPanel() {
+  const draft = settingsUi.draft.asr,
+    caps = settingsUi.draft.capabilities || {},
+    localActive =
+      draft.localProfiles?.find((item) => item.id === draft.activeLocalProfileId) || draft.localProfiles?.[0],
+    panel = make('div', undefined, 'settings-panel')
+  panel.append(
+    make('h4', '语音识别引擎'),
+    modeCard({
+      value: 'local',
+      title: '本地模型',
+      desc: localActive
+        ? localActive.name + ' · ' + localActive.modelType + ' · 音频不离开本机'
+        : '尚未配置本地模型',
+      active: draft.mode === 'local',
+      onClick: () => {
+        draft.mode = 'local'
+        renderSettings()
+      },
+    }),
+    modeCard({
+      value: 'dsh',
+      title: 'DSH 本地模型',
+      desc: caps.dshAsrReady ? '使用 DSH 当前 SenseVoice' : '当前 DSH 会话尚未启用本地语音',
+      active: draft.mode === 'dsh',
+      onClick: () => {
+        draft.mode = 'dsh'
+        renderSettings()
+      },
+    }),
+    modeCard({
+      value: 'api',
+      title: '厂商 API',
+      desc: '录音分段会发送给选定的 ASR 供应商',
+      active: draft.mode === 'api',
+      onClick: () => {
+        draft.mode = 'api'
+        renderSettings()
+      },
+    }),
+  )
+  if (draft.mode === 'local') {
+    panel.append(
+      localProfileManager(),
+      make(
+        'p',
+        caps.localAsrReady
+          ? '助手内置模型目录已准备。自定义模型请填写 sherpa-onnx 导出的 ONNX 文件，并可先点击“测试当前配置”检查路径和模型类型。'
+          : '助手内置模型尚未准备；你可以先运行语音准备脚本，或在下方填写自己的本地模型目录。',
+        'settings-note',
+      ),
+    )
+  } else if (draft.mode === 'dsh') {
+    panel.append(
+      make(
+        'p',
+        caps.dshAsrReady
+          ? '将使用当前 DSH 会话提供的本地 SenseVoice，不自动发送到云端。'
+          : '请先在 DSH 语音输入中准备本地 SenseVoice，或切换为本地模型/厂商 API。',
+        'settings-note',
+      ),
+    )
+  } else panel.append(profileManager('asr'))
+  panel.append(
+    make('p', '启用厂商 ASR 后，开始录音或导入音频时，每个语音分段都会发送到当前供应商。请先完成隐私评审。', 'settings-warning'),
+  )
+  return panel
+}
+function llmSettingsPanel() {
+  const draft = settingsUi.draft.llm,
+    caps = settingsUi.draft.capabilities || {},
+    dsh = caps.dshLlm,
+    panel = make('div', undefined, 'settings-panel')
+  panel.append(
+    make('h4', '语言模型来源'),
+    modeCard({
+      value: 'dsh',
+      title: 'DSH 当前模型（默认）',
+      desc: dsh ? dsh.provider + ' / ' + dsh.model : '点击下方按钮绑定正在使用的 DSH 会话模型',
+      active: draft.mode === 'dsh',
+      onClick: () => {
+        draft.mode = 'dsh'
+        renderSettings()
+      },
+    }),
+    modeCard({
+      value: 'api',
+      title: 'OpenAI 兼容 API',
+      desc: '可连接厂商服务、Ollama 或院内 vLLM',
+      active: draft.mode === 'api',
+      onClick: () => {
+        draft.mode = 'api'
+        renderSettings()
+      },
+    }),
+  )
+  if (draft.mode === 'dsh') {
+    panel.append(
+      button(
+        dsh ? '重新绑定当前 DSH 会话模型' : '绑定当前 DSH 会话模型',
+        bindSessionModel,
+        'primary settings-bind',
+      ),
+      make(
+        'p',
+        dsh
+          ? '默认复用 DSH 当前模型。发送转写前仍会逐次确认，模型只能补充原文中有依据的缺项。'
+          : '按钮会读取当前唯一活动 DSH 会话的模型。若同时存在多个活动会话，请只保留目标会话后重试。',
+        'settings-note',
+      ),
+    )
+  } else {
+    panel.append(profileManager('llm'))
+    const temperature = inputControl(draft.temperature, 'number')
+    temperature.min = 0
+    temperature.max = 1
+    temperature.step = 0.1
+    temperature.oninput = () => (draft.temperature = temperature.value)
+    panel.append(settingsField('温度', temperature, '病历整理建议使用 0～0.2。'))
+  }
+  panel.append(
+    make(
+      'p',
+      '模型用途：原文核对、眼别与否定纠错、生成填写建议。电脑操作只执行你确认的字段，并逐项回读；诊断、处方和签名仍由医生完成。',
+      'settings-note',
+    ),
+  )
+  return panel
+}
+async function bindSessionModel() {
+  try {
+    const result = await call('bindSessionModel')
+    info.llm = result.llm
+    info.model = result.model
+    info.settings.llm.mode = 'dsh'
+    settingsUi.draft.llm.mode = 'dsh'
+    settingsUi.draft.capabilities.dshLlm = result.llm.ready
+      ? { provider: result.llm.provider, model: result.llm.model }
+      : null
+    settingsUi.notice = {
+      text: result.llm.ready
+        ? '已绑定当前 DSH 会话模型：' + result.llm.provider + ' / ' + result.llm.model
+        : result.llm.reason || '当前 DSH 会话模型不可用。',
+      error: !result.llm.ready,
+    }
+    update()
+  } catch (error) {
+    settingsUi.notice = { text: error.message || '绑定当前 DSH 会话模型失败。', error: true }
+  }
+  renderSettings()
+}
+function renderSettings() {
+  if (!settingsUi) return
+  const detail = $('detail')
+  detail.replaceChildren(
+    settingsTabs(),
+    settingsUi.tab === 'asr' ? asrSettingsPanel() : llmSettingsPanel(),
+    make('p', '配置保存在本机 ClinicLab 数据目录。API Key 使用操作系统安全存储加密，页面只显示是否已保存。', 'settings-footnote'),
+  )
+  if (settingsUi.notice) {
+    const notice = make('p', settingsUi.notice.text, 'settings-notice' + (settingsUi.notice.error ? ' error' : ''))
+    detail.append(notice)
+  }
+  $('choices').replaceChildren(
+    button('测试当前配置', testSettings, 'outline'),
+    button('保存设置', saveSettings, 'primary'),
+  )
+}
+function cleanProfiles(profiles) {
+  return profiles.map((item) => {
+    const { hasKey, keyHint, ...profile } = item
+    return profile
+  })
+}
+async function saveDraft() {
+  const draft = settingsUi.draft,
+    result = await call('saveSettings', {
+      asr: {
+        mode: draft.asr.mode,
+        localProfiles: cleanProfiles(draft.asr.localProfiles),
+        activeLocalProfileId: draft.asr.activeLocalProfileId,
+        profiles: cleanProfiles(draft.asr.profiles),
+        activeProfileId: draft.asr.activeProfileId,
+      },
+      llm: {
+        mode: draft.llm.mode,
+        temperature: draft.llm.temperature,
+        profiles: cleanProfiles(draft.llm.profiles),
+        activeProfileId: draft.llm.activeProfileId,
+      },
+    })
+  settingsUi.draft = result.settings
+  info.settings = result.settings
+  info.llm = result.llm
+  info.model = result.llm.ready ? result.llm : null
+  engine = result.settings.asr.mode
+  group = false
+  voiceNote()
+  update()
+  return result
+}
+async function testSettings() {
+  const drawer = settingsUi
+  try {
+    await saveDraft()
+    drawer.notice = { text: '正在测试当前配置，请稍候…', error: false }
+    renderSettings()
+    const result = await call(settingsUi.tab === 'asr' ? 'testAsr' : 'testLlm')
+    settingsUi.notice = { text: result.message || '连接测试成功。', error: false }
+  } catch (error) {
+    settingsUi.notice = { text: error.message || '连接测试失败。', error: true }
+  }
+  renderSettings()
+}
+async function saveSettings() {
+  await saveDraft()
+  close()
+  status('ASR 与 LLM 配置已保存。')
+}
+bind('settings', async () => {
+  const current = await call('settings')
+  settingsUi = {
+    draft: JSON.parse(JSON.stringify(current)),
+    tab: current.asr.mode === 'api' ? 'asr' : current.llm.mode === 'api' ? 'llm' : 'asr',
+    edit: {
+      asr: current.asr.activeProfileId || '',
+      local: current.asr.activeLocalProfileId || '',
+      llm: current.llm.activeProfileId || '',
+    },
+    notice: null,
+  }
+  modal('助手设置', [make('div', '正在加载配置…', 'sub')], [])
+  $('modal').classList.add('settings-modal')
+  renderSettings()
 })
 function voiceNote() {
+  const asr = info.settings?.asr || { mode: engine },
+    profile = asr.profiles?.find((item) => item.id === asr.activeProfileId),
+    asrLabel =
+      asr.mode === 'local'
+        ? '本地 ASR · ' +
+          (asr.localProfiles?.find((item) => item.id === asr.activeLocalProfileId)?.name || '未选择模型')
+        : asr.mode === 'dsh'
+          ? 'DSH 本地 SenseVoice'
+          : '厂商 ASR · ' + (profile?.name || '未选择')
   $('voiceNote').textContent =
-    (engine === 'dsh' ? 'DSH 本地' : '助手本地') +
-    ' SenseVoice · ' +
-    (group ? '双人分组' : '未启用分组') +
+    asrLabel +
     '。' +
-    (info.model ? '模型复核需另行确认。' : '在 DSH 会话内可选模型复核。')
+    (info.llm?.ready ? 'LLM：' + info.llm.name + ' / ' + info.llm.model + '。' : 'LLM 尚未就绪，可在助手设置中配置。')
 }
 bind('fold', async () => {
   await call('compact', true)
@@ -1014,8 +1777,9 @@ guard(async () => {
   state = info.state
   bound = state
   $('host').textContent = info.dsh ? 'DSH 仿真' : '本地仿真'
-  if (['standby', 'ready'].includes(info.localVoice)) engine = 'dsh'
-  group = info.speakers
+  engine = info.settings?.asr?.mode || engine
+  group = false
+  $('ai').textContent = '用模型复核'
   renderFields()
   meter()
   voiceNote()

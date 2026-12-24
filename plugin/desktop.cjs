@@ -9,6 +9,7 @@ const {
   utilityProcess,
   screen,
   systemPreferences,
+  safeStorage,
 } = require('electron')
 const path = require('node:path'),
   fs = require('node:fs')
@@ -18,6 +19,9 @@ const { createDriver, labels } = require('./lib/controls.cjs')
 const refs = require('./lib/references.cjs'),
   speech = require('./lib/speech.cjs')
 const { requestOf } = require('./lib/requests.cjs')
+const preferences = require('./lib/settings.cjs').create({ home, safeStorage })
+const providers = require('./lib/providers.cjs')
+const qwenProvider = require('./lib/qwen-provider.cjs')
 const dir = path.join(home, 'books')
 const embedded = process.argv.includes('--clinic-dsh')
 app.setName('门诊听记')
@@ -108,7 +112,7 @@ async function host(action, data) {
   if (!embedded || !connected.event) throw Error('请从 DSH 的 /clinic 启动此功能。')
   return ask(send, { action, ...data })
 }
-function wav(samples) {
+function wavBuffer(samples) {
   const b = Buffer.alloc(44 + samples.length * 2)
   b.write('RIFF')
   b.writeUInt32LE(b.length - 8, 4)
@@ -123,11 +127,16 @@ function wav(samples) {
   b.write('data', 36)
   b.writeUInt32LE(b.length - 44, 40)
   samples.forEach((v, i) => b.writeInt16LE(Math.round(32767 * Math.min(1, Math.max(-1, v))), 44 + 2 * i))
-  return b.toString('base64')
+  return b
 }
-async function recognize({ samples, engine, group }) {
+function wav(samples) {
+  return wavBuffer(samples).toString('base64')
+}
+async function recognize({ samples, group }) {
   if (!(samples instanceof Float32Array) || samples.length > 16000 * 40 || samples.length < 1600)
     throw Error('无效音频分段。')
+  const config = preferences.load().asr,
+    engine = config.mode
   if (!worker) {
     worker = utilityProcess.fork(path.join(__dirname, 'lib/asr.cjs'), [], { serviceName: '门诊听记本地转写' })
     worker.on('message', settle)
@@ -137,8 +146,26 @@ async function recognize({ samples, engine, group }) {
     })
   }
   const boundCluster = cluster
-  const local = await ask((q) => worker.postMessage(q), { samples, onlySpeaker: engine === 'dsh', group })
-  const text = engine === 'dsh' ? await host('asr', { audio: wav(samples) }) : local.text
+  let local = { text: '', vector: [] }
+  let text
+  if (engine === 'local') {
+    const profile = preferences.resolveLocal()
+    if (profile.modelType === 'qwen3-asr') text = await qwenProvider.transcribeWav(wavBuffer(samples), profile)
+    else {
+      local = await ask((q) => worker.postMessage(q), {
+        samples,
+        onlySpeaker: false,
+        group,
+        local: profile,
+      })
+      text = local.text
+    }
+  } else if (engine === 'dsh') text = await host('asr', { audio: wav(samples) })
+  else if (engine === 'api') {
+    const profile = preferences.resolveApi('asr')
+    text = await providers.transcribe({ ...profile, audio: wavBuffer(samples) })
+    if (!text) throw Error('ASR 供应商没有返回文字，请检查模型、语言和音频格式。')
+  } else throw Error('未配置 ASR 转写引擎。')
   const speaker = group && local.vector?.length && boundCluster ? boundCluster.assign(local.vector) : '未区分'
   return { text, speaker }
 }
@@ -240,23 +267,123 @@ app
     ses.setPermissionCheckHandler((wc, p) => mic(wc, p))
     driver = createDriver(client.webContents, host, (info) => panel.webContents.send('progress', info))
     resetCluster()
+    const speechInstalled = () =>
+        require('../runtime/models.json').every((a) => fs.existsSync(path.join(runtime, 'models', a.name))),
+      capabilities = () => ({
+        localAsrReady: speechInstalled(),
+        dshAsrReady: ['standby', 'ready'].includes(connected.speech),
+        dshLlm: connected.model || null,
+        cua: !!connected.cua,
+        encryptionAvailable: !!safeStorage?.isEncryptionAvailable?.(),
+      }),
+      settingsInfo = () => preferences.publicSettings(capabilities()),
+      llmTarget = () => {
+        const config = preferences.load().llm
+        if (config.mode === 'dsh') {
+          if (!connected.model)
+            return {
+              mode: 'dsh',
+              name: 'DSH 当前模型',
+              provider: 'DSH',
+              model: '',
+              ready: false,
+              reason: connected.event ? '请用 /clinic 启动以绑定当前会话模型。' : '请从 DSH 启动门诊听记。',
+            }
+          return {
+            mode: 'dsh',
+            name: 'DSH 当前模型',
+            provider: connected.model.provider,
+            model: connected.model.model,
+            ready: true,
+          }
+        }
+        const profile = config.profiles.find((p) => p.id === config.activeProfileId)
+        if (!profile?.baseUrl || !profile?.model)
+          return {
+            mode: 'api',
+            name: profile?.name || 'API 大语言模型',
+            provider: profile?.name || 'API',
+            model: profile?.model || '',
+            ready: false,
+            reason: '请在助手设置中选择并完善 API 模型配置。',
+          }
+        return {
+          mode: 'api',
+          name: profile.name,
+          provider: profile.name,
+          model: profile.model,
+          baseUrl: profile.baseUrl,
+          ready: true,
+        }
+      }
     const routes = {
       async info() {
+        const llm = llmTarget()
         return {
           labels,
           demo,
           dsh: !!connected.event,
-          model: connected.model,
+          model: llm.ready ? llm : null,
+          llm,
+          settings: settingsInfo(),
           cua: connected.cua,
           localVoice: connected.speech,
           speakers:
             !!cluster && fs.existsSync(path.join(runtime, 'models', require('../runtime/speaker.json').name)),
-          speechInstalled: require('../runtime/models.json').every((a) =>
-            fs.existsSync(path.join(runtime, 'models', a.name)),
-          ),
+          speechInstalled: speechInstalled(),
           pdf: refs.pdfAvailable(),
           state: await driver.inspect(),
         }
+      },
+      settings: () => settingsInfo(),
+      async chooseModelDir() {
+        const result = await dialog.showOpenDialog(panel, {
+          title: '选择本地 ASR 模型目录',
+          properties: ['openDirectory'],
+        })
+        return result.canceled ? '' : result.filePaths[0] || ''
+      },
+      async choosePythonExe() {
+        const result = await dialog.showOpenDialog(panel, {
+          title: '选择 Qwen3-ASR 的 Python 解释器',
+          properties: ['openFile'],
+          filters: process.platform === 'win32' ? [{ name: 'Python', extensions: ['exe'] }] : [],
+        })
+        return result.canceled ? '' : result.filePaths[0] || ''
+      },
+      saveSettings(value) {
+        preferences.save(value)
+        return { settings: settingsInfo(), llm: llmTarget() }
+      },
+      async testLlm() {
+        const target = llmTarget()
+        if (!target.ready) throw Error(target.reason || '当前模型配置不完整。')
+        if (target.mode === 'dsh') return { ok: true, message: 'DSH 当前会话模型可用。' }
+        const profile = preferences.resolveApi('llm')
+        const reply = await providers.chat({
+          ...profile,
+          messages: [{ role: 'user', content: '只回复 OK' }],
+          maxTokens: 8,
+        })
+        return { ok: true, message: '模型连接成功，返回：' + reply.slice(0, 40) }
+      },
+      async testAsr() {
+        const config = preferences.load().asr
+        if (config.mode === 'local') {
+          const profile = preferences.resolveLocal()
+          if (profile.modelType === 'qwen3-asr') {
+            qwenProvider.validate(profile)
+            await qwenProvider.transcribeWav(providers.silenceWav(1000), profile)
+          } else require('./lib/asr.cjs').buildRecognizerConfig(profile)
+          return { ok: true, message: '本地模型配置与文件可用：' + profile.name + '（' + profile.modelType + '）。' }
+        }
+        if (config.mode === 'dsh') {
+          if (!['standby', 'ready'].includes(connected.speech)) throw Error('DSH 本地 ASR 尚未就绪。')
+          return { ok: true, message: 'DSH 本地 SenseVoice 可用。' }
+        }
+        const profile = preferences.resolveApi('asr')
+        const text = await providers.transcribe({ ...profile, audio: providers.silenceWav(1000) })
+        return { ok: true, message: 'ASR 接口连接成功，测试静音返回 ' + text.length + ' 字。' }
       },
       inspect: () => driver.inspect(),
       preview: (q) => driver.preview(q),
@@ -282,7 +409,24 @@ app
         return !panel.isMovable()
       },
       quit: () => app.quit(),
-      model: (text) => host('model', { text }),
+      async bindSessionModel() {
+        const target = await host('bindModel')
+        connected.model = target
+        const llm = llmTarget()
+        return { llm, model: llm.ready ? llm : null }
+      },
+      async model(text) {
+        if (typeof text !== 'string' || !text.trim() || text.length > 18000) throw Error('模型整理限 1–18000 字。')
+        const target = llmTarget()
+        if (!target.ready) throw Error(target.reason || '当前模型配置不可用。')
+        if (target.mode === 'dsh') return host('model', { text })
+        const profile = preferences.resolveApi('llm')
+        const output = await providers.chat({
+          ...profile,
+          messages: [{ role: 'user', content: speech.buildPrompt(text) }],
+        })
+        return speech.normalizeModel(output, text)
+      },
       extract: (text) => {
         const data = speech.extract(String(text).slice(0, 36000))
         data.request = requestOf(data.turns.at(-1))
@@ -327,4 +471,5 @@ app
 app.on('before-quit', () => {
   driver?.cancel()
   worker?.kill()
+  qwenProvider.stopAll()
 })
