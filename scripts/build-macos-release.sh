@@ -66,7 +66,9 @@ done
 for arch in arm64 x64; do
   app="$mac_runtime/electron-$arch/Electron.app/Contents/MacOS/Electron"
   [[ -x "$app" ]] || { echo "Missing Electron executable: $app" >&2; exit 1; }
-  lipo "$app" -verify_arch "$arch"
+  macho_arch="$arch"
+  [[ "$arch" == "x64" ]] && macho_arch="x86_64"
+  lipo "$app" -verify_arch "$macho_arch"
 done
 
 for required in \
