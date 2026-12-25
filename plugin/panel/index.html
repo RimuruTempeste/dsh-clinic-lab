@@ -27,7 +27,7 @@
         <button id="quit" title="结束仿真" data-icon="close"></button>
       </header>
       <div class="capture">
-        <div class="pair"><span id="pid">核对工作站…</span><button id="new">新接诊</button></div>
+        <div class="pair"><span id="pid">独立草稿</span><i></i><button id="target">选择病历</button><button id="new">新接诊</button></div>
         <div class="meter">
           <time id="time">00:00</time><canvas id="wave" width="480" height="92"></canvas>
         </div>
@@ -46,8 +46,9 @@
       <main>
         <section id="draft">
           <div class="subtitle">
-            <strong>待填字段</strong><i></i
-            ><label class="check"><input type="checkbox" id="ghost" />病历上预览</label>
+            <strong>待填字段</strong><i></i>
+            <button class="link" id="refresh" hidden>重新识别</button>
+            <label class="check" id="previewLabel"><input type="checkbox" id="ghost" />病历上预览</label>
           </div>
           <div id="fields"></div>
           <div class="advice">

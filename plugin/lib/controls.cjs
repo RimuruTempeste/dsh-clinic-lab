@@ -44,7 +44,6 @@ function interact({ visit, key, before, after, mode, fields, keys }) {
   const el = get(key)
   el.scrollIntoView({ block: 'nearest' })
   el.animate([{ backgroundColor: '#a7ebd9' }, { backgroundColor: 'transparent' }], { duration: 950 })
-  if (mode === 'focus') return true
   el.focus({ preventScroll: true })
   if (document.activeElement !== el || el.value !== before || get('visitId').textContent !== visit)
     throw Error('未能核对输入焦点')
@@ -56,10 +55,12 @@ function interact({ visit, key, before, after, mode, fields, keys }) {
   return true
 }
 function createDriver(web, remote, notify) {
+  const external = !web
   let busy = false,
     stop = false,
     history = []
   async function run(args) {
+    if (external) return remote(args.mode === 'observe' ? 'inspect' : 'edit', args)
     if (web.isDestroyed() || !web.getURL().endsWith('/simulator/index.html'))
       throw Error('仿真工作站不可用。')
     const js =
@@ -77,9 +78,9 @@ function createDriver(web, remote, notify) {
     state.undo = history.at(-1)?.visit === state.id
     return state
   }
-  async function batch({ visit, fields, mode, undo = false }) {
+  async function batch({ visit, fields, undo = false }) {
     if (busy) throw Error('正在执行上一笔填写。')
-    if (!/^DEMO-00[123]$/.test(visit) || !['dom', 'cua'].includes(mode)) throw Error('门诊号或操作模式异常。')
+    if (typeof visit !== 'string' || !(external ? /^[A-Za-z0-9][\w./-]{0,63}$/ : /^DEMO-00[123]$/).test(visit)) throw Error('门诊号或操作模式异常。')
     busy = true
     stop = false
     let written = [],
@@ -111,6 +112,7 @@ function createDriver(web, remote, notify) {
             /[\x00-\x09\x0b-\x1f]/.test(after)
           )
             throw Error('请核对字段文本。')
+          if (external && after.includes('\n')) throw Error(labels[key] + '含换行。请改为单行，以免触发表单快捷键。')
           if (state.fields[key] !== '') {
             skipped.push(key)
             continue
@@ -119,20 +121,20 @@ function createDriver(web, remote, notify) {
         }
         if (!items.length) throw Error('没有可填写的空栏。')
       }
-      await run({ mode: 'preview', visit, fields: {} })
+      if (!external) await run({ mode: 'preview', visit, fields: {} })
       for (const item of items) {
         if (stop) throw Error('已按要求暂停。')
-        const { key, before, after } = item
+        const { key } = item
         notify({ key, undo })
         await new Promise((done) => setTimeout(done, 220))
         if (stop) throw Error('已停止。')
-        if (mode === 'cua') {
-          await run({ mode: 'focus', visit, key, before })
-          if (stop) throw Error('已停止。')
-          await remote('cua', { visit, ...item })
-        } else await run({ mode: 'edit', visit, ...item })
-        const current = await inspect(visit)
-        if (current.fields[key] !== after) throw Error('回读失败。请在工作站手动核对。')
+        let ok = await run({ mode: 'edit', visit, ...item, activate: written.length === 0 })
+        if (external && !stop && typeof ok?.needsFocus === 'string' && ok.needsFocus) {
+          notify({ key, undo, needsFocus: true })
+          ok = await run({ mode: 'edit', visit, ...item, focusId: ok.needsFocus })
+        }
+        if (stop && ok !== true) throw Error('已停止。')
+        if (ok !== true) throw Error('未确认写入，请人工核对。')
         written.push(item)
         if (undo) previous.items.pop()
       }
@@ -147,7 +149,7 @@ function createDriver(web, remote, notify) {
       if (undo && previous?.items.length === 0) history.pop()
       busy = false
     }
-    return { written: written.map((i) => i.key), skipped, error }
+    return { written: written.map((i) => i.key), skipped, error, undo: history.at(-1)?.visit === visit }
   }
   return {
     inspect,
@@ -159,7 +161,7 @@ function createDriver(web, remote, notify) {
       if (!busy) history = []
     },
     async preview({ visit, fields }) {
-      if (!busy) await run({ mode: 'preview', visit, fields })
+      if (!external && !busy) await run({ mode: 'preview', visit, fields })
     },
   }
 }

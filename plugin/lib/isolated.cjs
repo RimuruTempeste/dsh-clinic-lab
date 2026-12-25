@@ -28,6 +28,18 @@ function launcher() {
     )
     if (fs.existsSync(bin) && fs.existsSync(path.join(resources, 'app.asar'))) return { bin, cli }
   }
+  // DSH Desktop for Windows also ships as a Node launcher (no app.asar).
+  if (!mac && process.env.LOCALAPPDATA) {
+    const root = path.join(process.env.LOCALAPPDATA, 'Programs', 'DSH Desktop')
+    try {
+      const { nodePath: bin, dshEntry: cli } = JSON.parse(
+        fs.readFileSync(path.join(root, 'config.json'), 'utf8').replace(/^\uFEFF/, ''),
+      )
+      if (path.isAbsolute(bin) && path.basename(bin).toLowerCase() === 'node.exe' &&
+          path.isAbsolute(cli) && cli.endsWith(path.join('@deepseek-ai', 'dsh', 'lib', 'bin.js')) &&
+          fs.existsSync(bin) && fs.existsSync(cli)) return { bin, cli }
+    } catch {}
+  }
   return null
 }
 function isolated(ask, launch = launcher()) {
@@ -45,8 +57,11 @@ function isolated(ask, launch = launcher()) {
   const tasks = new Map()
   function stop() {
     if (closed) return
+    for (const requestId of tasks.keys()) {
+      send({ method: 'notifications/cancelled', params: { requestId, reason: '用户停止' } })
+    }
     closed = true
-    for (const t of tasks.values()) t.reject(Error('独立电脑操作已停止，请核对仿真工作站。'))
+    for (const t of tasks.values()) t.reject(Error('独立电脑操作已停止，请核对目标病历。'))
     tasks.clear()
     child.stdin.end()
     const timeout = setTimeout(() => {
@@ -92,7 +107,7 @@ function isolated(ask, launch = launcher()) {
     const entry = tasks.get(r.id)
     if (!entry) return
     tasks.delete(r.id)
-    if (r.error) entry.reject(Error('DSH 独立服务请求失败，请改用仿真前端。'))
+    if (r.error) entry.reject(Error('DSH 独立服务请求失败，请检查电脑操作服务。'))
     else entry.resolve(r.result)
   })
   function rpc(method, params) {
@@ -125,7 +140,7 @@ function isolated(ask, launch = launcher()) {
       try {
         await (started ??= ready())
         const result = await rpc('tools/call', { name: 'cua_run_code', arguments: { code, description } })
-        if (result?.isError) throw Error('DSH 独立服务未能执行，请检查授权或使用仿真前端。')
+        if (result?.isError) throw Error('DSH 操作未完成，请检查授权和窗口状态。')
         return (result?.content || [])
           .filter((v) => v.type === 'text')
           .map((v) => v.text)

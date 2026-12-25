@@ -10,12 +10,16 @@ const {
   screen,
   systemPreferences,
   safeStorage,
+  globalShortcut,
 } = require('electron')
 const path = require('node:path'),
   fs = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { home, runtime } = require('../runtime/paths.cjs')
-const { createDriver, labels } = require('./lib/controls.cjs')
+const { labels } = require('./lib/controls.cjs')
+const { createTargets } = require('./lib/targets.cjs')
+const isolated = require('./lib/isolated.cjs')
+const { runProgram } = require('./lib/cua.cjs')
 const refs = require('./lib/references.cjs'),
   speech = require('./lib/speech.cjs')
 const { requestOf } = require('./lib/requests.cjs')
@@ -33,7 +37,8 @@ const patientFile = path.join(__dirname, '../simulator/index.html')
 const demo = fs.readFileSync(path.join(__dirname, '../examples/demo.txt'), 'utf8').trim()
 let panel,
   client,
-  driver,
+  targets,
+  localService,
   worker,
   cluster,
   saveBounds,
@@ -42,6 +47,30 @@ let panel,
 const pending = new Map()
 const send = (q) => {
   if (embedded) process.stdout.write('CLINICLAB:' + JSON.stringify(q) + '\n')
+}
+async function approve(message) {
+  if (!panel || panel.isDestroyed()) return false
+  const result = await dialog.showMessageBox(panel, {
+    type: 'question',
+    title: 'DSH Computer Use',
+    message: '请核对授权对象与操作范围',
+    detail: message + '\n\n仅处理模拟资料。同一连接内可连续填写和撤销。断开病历、重新选择应用或退出助手后授权失效。',
+    buttons: ['取消', '本次连接允许'], cancelId: 0, defaultId: 0,
+  })
+  return result.response === 1
+}
+function release() {
+  if (embedded) send({ action: 'releaseCUA' })
+  localService?.stop()
+  localService = null
+}
+async function remote(params) {
+  if (embedded) return host('cua', { params })
+  const askAccess = async (message, labels) => {
+    const yes = labels.find((l) => ['本会话允许', 'Allow for this session'].includes(l))
+    return yes && await approve(message) ? yes : null
+  }
+  return runProgram(params, AbortSignal.timeout(90000), () => localService ??= isolated.isolated(askAccess))
 }
 function show() {
   for (const win of [client, panel])
@@ -80,21 +109,7 @@ function connectHost() {
     else if (reply.event === 'show') show()
     else if (reply.event === 'access') {
       const respond = (approved) => send({ action: 'accessAnswer', key: reply.key, approved })
-      if (!panel || panel.isDestroyed()) return respond(false)
-      dialog
-        .showMessageBox(panel, {
-          type: 'question',
-          title: 'DSH 独立电脑操作',
-          message: '允许本批次操作仿真工作站？',
-          detail: reply.message + '\n\n仅在确认目标为仿真用 Electron 时允许。可随时取消。',
-          buttons: ['取消', '仅本批次允许'],
-          cancelId: 0,
-          defaultId: 0,
-        })
-        .then(
-          (v) => respond(v.response === 1),
-          () => respond(false),
-        )
+      approve(reply.message).then(respond, () => respond(false))
     } else settle(reply)
   }
   const input = fs.createReadStream('', { fd: 3, encoding: 'utf8' })
@@ -198,7 +213,7 @@ function safeWindow(win) {
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   win.webContents.on('before-input-event', (_e, input) => {
     if (input.key === 'Escape' && input.type === 'keyDown') {
-      driver?.cancel()
+      targets?.stop()
       if (!panel.isDestroyed()) panel.webContents.send('progress', { stop: true })
     }
   })
@@ -230,17 +245,6 @@ app
       backgroundThrottling: false,
       partition: 'clinic-session',
     }
-    client = new BrowserWindow({
-      x: x + gap,
-      y: y + gap,
-      width: cw,
-      height: h - 2 * gap,
-      minWidth: 610,
-      minHeight: 470,
-      show: false,
-      backgroundColor: '#d7dfe8',
-      webPreferences: opts,
-    })
     panel = new BrowserWindow({
       x: x + w - pw - gap,
       y: y + gap,
@@ -254,10 +258,8 @@ app
       backgroundColor: '#f6f9f8',
       webPreferences: { ...opts, preload: path.join(__dirname, 'preload.cjs') },
     })
-    for (const win of [client, panel]) {
-      safeWindow(win)
-      win.on('closed', () => app.quit())
-    }
+    safeWindow(panel)
+    panel.on('closed', () => app.quit())
     const ses = session.fromPartition(opts.partition)
     const mic = (wc, permission) =>
       wc === panel.webContents && permission === 'media' && wc.getURL() === pathToFileURL(panelFile).href
@@ -265,7 +267,40 @@ app
       answer(mic(wc, p) && !details.mediaTypes?.includes('video')),
     )
     ses.setPermissionCheckHandler((wc, p) => mic(wc, p))
-    driver = createDriver(client.webContents, host, (info) => panel.webContents.send('progress', info))
+    async function openSimulator() {
+      if (client && !client.isDestroyed()) {
+        show()
+        return client.webContents
+      }
+      const win = new BrowserWindow({
+        x: x + gap, y: y + gap, width: cw, height: h - 2 * gap,
+        minWidth: 610, minHeight: 470, show: false,
+        backgroundColor: '#d7dfe8', webPreferences: opts,
+      })
+      client = win
+      const web = win.webContents
+      safeWindow(win)
+      win.on('closed', () => {
+        if (client === win) client = null
+        targets.closed(web)
+      })
+      try {
+        await win.loadURL(pathToFileURL(patientFile).href)
+        await web.insertCSS('.clinic-preview::placeholder{color:#087968!important;opacity:.86!important}.clinic-preview:placeholder-shown{background-color:#e7f8f1!important}')
+        await web.executeJavaScript(
+          `document.getElementById('patient').addEventListener('change',()=>{for(const el of document.querySelectorAll('.clinic-preview')){el.placeholder='';el.classList.remove('clinic-preview')}})`,
+        )
+        show()
+        return web
+      } catch (err) {
+        if (!win.isDestroyed()) win.destroy()
+        throw err
+      }
+    }
+    targets = createTargets({
+      openSimulator, remote, release,
+      notify: (info) => { if (!panel.isDestroyed()) panel.webContents.send('progress', info) },
+    })
     resetCluster()
     const speechInstalled = () =>
         require('../runtime/models.json').every((a) => fs.existsSync(path.join(runtime, 'models', a.name))),
@@ -326,13 +361,13 @@ app
           model: llm.ready ? llm : null,
           llm,
           settings: settingsInfo(),
-          cua: connected.cua,
+          cua: embedded ? !!connected.cua : !!isolated.launcher(),
           localVoice: connected.speech,
           speakers:
             !!cluster && fs.existsSync(path.join(runtime, 'models', require('../runtime/speaker.json').name)),
           speechInstalled: speechInstalled(),
           pdf: refs.pdfAvailable(),
-          state: await driver.inspect(),
+          state: await targets.inspect(),
         }
       },
       settings: () => settingsInfo(),
@@ -385,21 +420,23 @@ app
         const text = await providers.transcribe({ ...profile, audio: providers.silenceWav(1000) })
         return { ok: true, message: 'ASR 接口连接成功，测试静音返回 ' + text.length + ' 字。' }
       },
-      inspect: () => driver.inspect(),
-      preview: (q) => driver.preview(q),
+      inspect: () => targets.inspect(),
+      target: (q) => targets.select(q),
+      cancelSelection: () => targets.cancelSelection(),
+      preview: (q) => targets.preview(q),
       async batch(q) {
+        const external = (await targets.inspect()).source === 'cua'
+        const registered = external && globalShortcut.register('Escape', () => targets.stop())
+        if (external && !registered) throw Error('无法注册 Esc 停止键，未开始填写。')
         try {
-          return await driver.batch(q)
+          return await targets.batch(q)
         } finally {
-          if (q.mode === 'cua') send({ action: 'releaseCUA' })
+          if (registered) globalShortcut.unregister('Escape')
         }
       },
-      stop() {
-        driver.cancel()
-        send({ action: 'cancel' })
-      },
+      stop: () => targets.stop(),
       clear() {
-        driver.clear()
+        targets.clear()
         resetCluster()
       },
       show,
@@ -453,13 +490,6 @@ app
         return { error: err.message || '操作失败' }
       }
     })
-    await client.loadURL(pathToFileURL(patientFile).href)
-    await client.webContents.insertCSS(
-      '.clinic-preview::placeholder{color:#087968!important;opacity:.86!important}.clinic-preview:placeholder-shown{background-color:#e7f8f1!important}',
-    )
-    await client.webContents.executeJavaScript(
-      `document.getElementById('patient').addEventListener('change',()=>{for(const el of document.querySelectorAll('.clinic-preview')){el.placeholder='';el.classList.remove('clinic-preview')}})`,
-    )
     await panel.loadURL(pathToFileURL(panelFile).href)
     show()
     send({ action: 'ready' })
@@ -469,7 +499,7 @@ app
     app.exit(1)
   })
 app.on('before-quit', () => {
-  driver?.cancel()
+  targets?.stop()
   worker?.kill()
   qwenProvider.stopAll()
 })

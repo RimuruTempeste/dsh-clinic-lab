@@ -157,9 +157,14 @@ header .on,
   justify-content: space-between;
 }
 #pid {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   letter-spacing: 0.45px;
   font-weight: 550;
 }
+#target { background: #ffffff20; color: white; padding: 3px 8px; }
+#target:hover:enabled { background: #ffffff33; }
 #new {
   color: #dcf6ef;
   font-size: 12px;
@@ -531,13 +536,17 @@ h3 {
 #detail p {
   margin: 9px 0;
 }
+#detail label.check {
+  display: flex;
+  margin-top: 12px;
+}
 #detail label {
   display: block;
   margin: 12px 0 4px;
   color: var(--sub);
   font-size: 13px;
 }
-#detail input,
+#detail input:not([type='checkbox']),
 #detail select {
   width: 100%;
 }

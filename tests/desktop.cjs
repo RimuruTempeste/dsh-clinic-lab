@@ -8,18 +8,28 @@ const assert = require('assert/strict')
       p.on('pageerror', (e) => console.error('PAGE ERROR', e))
       p.on('console', (m) => console.log(m.type(), m.text().slice(0, 240)))
     })
-    const a = await app.firstWindow()
-    for (
-      let i = 0;
-      i < 100 &&
-      !['/simulator/index.html', '/panel/index.html'].every((s) =>
-        app.windows().some((p) => p.url().endsWith(s)),
-      );
-      i++
-    )
-      await a.waitForTimeout(100)
-    const sim = app.windows().find((p) => p.url().includes('simulator')),
-      ui = app.windows().find((p) => p.url().includes('panel'))
+    const ui = await app.firstWindow()
+    await ui.waitForSelector('#draft-chief')
+    assert.equal(app.windows().length, 1)
+    await ui.click('#demo')
+    await ui.waitForFunction(() => document.querySelector('#draft-chief').value)
+    const draft = await ui.inputValue('#draft-chief')
+    async function openSimulator() {
+      await ui.click('#target')
+      const window = app.waitForEvent('window')
+      await ui.click('#simulator')
+      const sim = await window
+      await ui.waitForFunction(() => document.getElementById('pid').textContent.includes('001'))
+      return sim
+    }
+    const first = await openSimulator()
+    await first.close()
+    await ui.waitForFunction(() => document.getElementById('pid').textContent === '独立草稿')
+    assert.equal(await ui.inputValue('#draft-chief'), draft)
+    assert.equal(await ui.isEnabled('#record'), true)
+    assert.equal(app.windows().length, 1)
+    const sim = await openSimulator()
+    assert.equal(await ui.inputValue('#draft-chief'), draft)
     sim.setDefaultTimeout(5000)
     ui.setDefaultTimeout(5000)
     const click = (id) => ui.locator('#' + id).click(),
@@ -50,7 +60,6 @@ const assert = require('assert/strict')
       }
     })
     assert.match(mic, /samples/)
-    await click('demo')
     await click('ghost')
     await sim.waitForFunction(() => !!document.getElementById('chief').placeholder)
     assert.equal(await read('chief'), '')

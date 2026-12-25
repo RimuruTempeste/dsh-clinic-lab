@@ -101,7 +101,8 @@ let info,
   state,
   bound,
   draft,
-  mode = 'dom',
+  selecting = false,
+  draftVisit = '',
   engine = 'local',
   group = false,
   turns = [],
@@ -123,7 +124,8 @@ const controls = {},
     turns
       .map((t) => (t.family ? '家属：' + t.text : t.role === '未区分' ? t.text : t.role + '：' + t.text))
       .join('\n')
-const working = () => active || decoding || waiting > 0 || transcribing || building
+const working = () => selecting || active || decoding || waiting > 0 || transcribing || building
+const missing = (key) => state.source === 'cua' && !Object.hasOwn(state.fields, key)
 function chosen() {
   return Object.fromEntries(
     Object.entries(controls)
@@ -133,18 +135,24 @@ function chosen() {
 }
 function update() {
   if (!info) return
-  locked = state.id !== bound.id
-  $('pid').textContent = bound.name + '  ·  ' + bound.id
+  locked = !!state.id && state.id !== bound.id
+  $('pid').textContent = bound.id ? bound.name + '  ·  ' + bound.id : '独立草稿'
+  $('pid').title = state.title || '尚未连接病历'
+  $('target').textContent = state.id ? '更换病历' : '选择病历'
+  $('target').disabled = busy || working()
+  $('previewLabel').hidden = state.source !== 'dom'
+  $('refresh').hidden = state.source !== 'cua'
+  $('refresh').disabled = busy || working()
   $('mismatch').hidden = !locked
   $('mismatch').textContent =
     '当前工作站已切换至 ' + state.id + '。请切回 ' + bound.id + '，或点「新接诊」清空并重新绑定。'
   for (const [k, v] of Object.entries(controls)) {
-    v.check.disabled = !v.box.value.trim() || !!state.fields[k] || locked
+    v.check.disabled = missing(k) || !v.box.value.trim() || !!state.fields[k] || locked
     v.row.classList.toggle('filled', !!v.box.value.trim())
     v.check.checked = !v.check.disabled && !excluded.has(k)
     v.caption.textContent =
       info.labels[k] +
-      (state.fields[k] && !locked
+      (missing(k) ? ' · 未识别' : state.fields[k] && !locked
         ? state.fields[k] === v.box.value
           ? ' · 已填'
           : ' · 已有原文'
@@ -156,7 +164,8 @@ function update() {
   const sel = Object.keys(chosen()).length
   $('fill').classList.toggle('stop', busy)
   $('fill').textContent = busy ? '停止填写  ·  Esc' : sel ? '确认填写  ' + sel + ' 项' : '确认填写'
-  $('fill').disabled = !busy && (working() || !sel || locked || state.blocked || !$('script').hidden)
+  if (!busy && !state.id) $('fill').textContent = '选择病历后填写'
+  $('fill').disabled = !busy && (working() || (state.id && (!sel || locked || state.blocked || !$('script').hidden)))
   $('undo').disabled = !state.undo || locked || state.blocked || busy || working()
   $('count').textContent = Object.values(controls).filter((v) => v.box.value.trim()).length + '/6'
   $('miniText').textContent = active ? (paused ? '已暂停' : '录音中') : busy ? '填写中' : '门诊听记'
@@ -203,13 +212,14 @@ function renderFields() {
 }
 let previewTimer
 function changed() {
+  if (!draftVisit && bound.id && (turns.length || manual.size)) draftVisit = bound.id
   update()
   clearTimeout(previewTimer)
   previewTimer = setTimeout(() => guard(refreshGhost), 110)
 }
 async function refreshGhost() {
-  if (!locked && !busy && !state.blocked)
-    await call('preview', { visit: bound.id, fields: $('ghost').checked ? chosen() : {} })
+  if (state.source === 'dom' && !locked && !busy && !state.blocked)
+    await call('preview', { token: state.token, visit: bound.id, fields: $('ghost').checked ? chosen() : {} })
 }
 $('ghost').onchange = () => {
   guard(refreshGhost)
@@ -219,7 +229,11 @@ async function observe() {
   const next = await call('inspect')
   if (JSON.stringify(next) === JSON.stringify(state)) return
   state = next
-  if (next.id !== bound.id && active) await stopRecording()
+  if (next.token !== bound.token) {
+    bound = next
+    $('ghost').checked = false
+    if (!next.id) status('病历已断开，草稿和录音保留在助手中。')
+  } else if (next.id !== bound.id && active) await stopRecording()
   changed()
 }
 async function summarize(model = false) {
@@ -318,8 +332,101 @@ function evidence(key) {
     ),
   ])
 }
+// Navigation never clears a recording or a draft. The main process owns the actual target.
+async function selectTarget(action, index, system = false) {
+  if (selecting || busy) return
+  selecting = true
+  $('modal').onclose = null
+  update()
+  close()
+  status('正在连接病历…')
+  try {
+    let result
+    try {
+      result = await call('target', { action, index, system })
+    } catch (err) {
+      if (action === 'windows' || action === 'bind') {
+        await observe()
+        if (/timed out|超时/i.test(err.message)) throw Error('连接超时，请重新选择应用并及时确认 DSH 授权。')
+      }
+      throw err
+    }
+    if (action === 'apps' || action === 'windows') {
+      const apps = action === 'apps'
+      const titles = apps ? result : result.titles
+      if (!titles.length) {
+        await call('cancelSelection')
+        throw Error('没有可见的目标，请先打开并显示病历。')
+      }
+      const pick = selector([['', apps ? '请选择应用' : '请选择窗口'],
+        ...titles.map((s, i) => [String(i), s])], '')
+      pick.setAttribute('aria-label', apps ? '目标应用' : '病历窗口')
+      const detail = [pick, make('p', apps ? '请选择已打开模拟病历的浏览器或客户端。只授权目标应用。' :
+        '将只读识别当前可见病历。请先核对门诊号，保持要填写的输入框可见。', 'sub')]
+      const systemInput = make('input')
+      systemInput.type = 'checkbox'
+      if (!apps && result.systemInput) {
+        const native = () => titles[Number(pick.value)] === '门诊病历 - Windows 客户端' && pick.value !== ''
+        const syncMode = () => { systemInput.checked = native() }
+        pick.addEventListener('change', syncMode)
+        const option = make('label', ' 使用系统鼠标点击（可选，需 DSH 授权）', 'check')
+        if (titles.length === 1 && titles[0] === '门诊病历 - Windows 客户端') systemInput.checked = true
+        option.prepend(systemInput)
+        detail.push(option)
+      } else if (!apps) {
+        detail.push(make('p', '已选用 DSH 窗口点击。无需开启系统鼠标，填写前会核对输入焦点。', 'sub'))
+      }
+      const next = button(apps ? '查看窗口' : '识别病历', () =>
+        selectTarget(apps ? 'windows' : 'bind', Number(pick.value), systemInput.checked), 'primary')
+      if (!apps && titles.length === 1) pick.value = '0'
+      if (apps && titles.includes('门诊病历') && titles.filter(t => t === '门诊病历-焦点版').length === 1) {
+        pick.value = String(titles.indexOf('门诊病历-焦点版'))
+        detail.push(make('p', '检测到两个客户端。已预选能报告输入焦点的版本，请核对应用名。', 'sub'))
+      }
+      next.disabled = pick.value === ''
+      pick.onchange = () => { next.disabled = pick.value === '' }
+      modal(apps ? '选择应用' : '选择病历窗口', detail, [
+        button('取消', close, 'outline'), next,
+      ])
+      $('modal').onclose = () => {
+        if ($('modal').open) return
+        $('modal').onclose = null
+        if (!selecting) guard(() => call('cancelSelection'))
+      }
+      status('等待选择目标。')
+      return
+    }
+    state = bound = result
+    $('ghost').checked = false
+    changed()
+    const values = Object.values(state.fields)
+    const free = values.filter((v) => v === '').length
+    status(state.id ? '已识别 ' + values.length + ' 栏，空白 ' + free + ' 栏 · 请核对 ' + state.id : '已断开，继续编辑独立草稿。')
+  } finally {
+    selecting = false
+    update()
+  }
+}
+function chooseTarget() {
+  const detail = [
+    make('p', '仅使用模拟资料。更换目标保留当前草稿，清除上个窗口的撤销记录。不同患者请先点“新接诊”。', 'sub'),
+  ]
+  if (state.id) detail.unshift(make('p', '当前目标 · ' + state.name + ' · ' + state.title + ' · ' + state.id, 'meta'))
+  const external = button('DSH Computer Use · 网页或客户端', () => selectTarget('apps'), 'primary')
+  external.id = 'external'
+  const simulator = button('打开内置模拟病历', () => selectTarget('simulator'), 'outline')
+  simulator.id = 'simulator'
+  detail.push(external, make('p', '识别输入框标签并用键鼠填写。需要本机 DSH 服务，工具日志可能记录模拟文本。', 'sub'), simulator,
+    make('p', '离线练习，可预览。关闭模拟病历后助手继续运行。', 'sub'))
+  const actions = [button('取消', close, 'outline')]
+  if (state.id) actions.push(button('断开病历', () => selectTarget('detach')))
+  modal('选择病历', detail, actions)
+}
+bind('target', chooseTarget)
+bind('refresh', () => selectTarget('refresh'))
 async function reset() {
   revision++
+  draftVisit = ''
   manual.clear()
   excluded.clear()
   playing?.stop()
@@ -349,7 +456,10 @@ function replaceIfNeeded(yes, fn) {
   else return fn()
 }
 bind('new', () =>
-  confirmAction('开始新接诊？', '将清空本次录音、草稿与撤销记录，并绑定工作站当前患者。', '新接诊', reset),
+  confirmAction('开始新接诊？', '将清空本次录音、草稿与撤销记录。更换患者后请重新选择病历。', '新接诊', async () => {
+    if (state.source === 'cua') await selectTarget('detach')
+    await reset()
+  }),
 )
 bind('demo', () =>
   replaceIfNeeded('载入示例', async () => {
@@ -357,7 +467,9 @@ bind('demo', () =>
     turns = (await call('extract', info.demo)).turns
     renderTurns()
     await summarize()
-    status('示例已生成 · 请核对勾选项')
+    status(state.source === 'cua' && !Object.keys(chosen()).length
+      ? '没有可勾选的空栏。请检查目标病历后点「重新识别」。'
+      : '示例已生成 · 请核对勾选项')
   }),
 )
 function editing(on) {
@@ -881,10 +993,10 @@ function showHelp() {
         [
           helpSteps([
             '从 DSH 左侧栏点击“门诊听记”，或在标准会话输入 /clinic。再次点击会唤起已经打开的窗口。',
-            '先核对顶部的模拟患者和门诊号。不同患者之间请点击“新接诊”重新绑定，避免写错病历。',
+            '助手可独立工作。点击“选择病历”，打开内置模拟表，或通过 DSH 选择浏览器、客户端和具体窗口。切换患者前请先点“新接诊”。',
             '点击“载入示例”体验文字流程，也可以点击“开始录音”或“导入录音”。首次使用麦克风时允许系统权限。',
             '在“问诊原文”中核对转写、修改明显错误；在“病历草稿”中查看六栏内容、核对提醒和每一栏的原话依据。',
-            '勾选“病历上预览”。绿色文字只是临时预览，不会写入病历。',
+            '内置模拟表可以勾选“病历上预览”。外部窗口只在助手中核对。请确保模拟门诊号和输入栏清晰可见。',
             '确认后点击“确认填写”。助手逐栏写入并回读成功数量；按 Esc 可中止后续动作，已经写入的内容需要单独撤销。',
           ]),
           make('p', '填写后如果医生没有改动这一批字段，可点击“撤销填写”整批恢复；只要有人工修改，整批撤销会被阻止。'),
@@ -1694,7 +1806,7 @@ bind('pin', async () => {
   }
 })
 bind('quit', () =>
-  confirmAction('结束仿真？', '录音、草稿与仿真病历会一并清除。已导入的资料会保留。', '结束', () =>
+  confirmAction('结束仿真？', '录音、草稿与内置模拟病历会被清除。外部窗口和已导入的资料会保留。', '结束', () =>
     call('quit'),
   ),
 )
@@ -1723,14 +1835,20 @@ async function execute(request) {
 bind('fill', async () => {
   if (busy) return call('stop')
   await observe()
+  if (!state.id) return chooseTarget()
   if ($('fill').disabled) return
   const fields = chosen(),
-    visit = bound.id,
+    visit = bound.id, targetToken = bound.token,
     token = revision
   const body = [
-    make('p', bound.name + ' · ' + visit + ' · ' + (mode === 'dom' ? '仿真前端' : 'DSH 电脑操作'), 'meta'),
+    make('p', bound.name + ' · ' + visit + ' · ' + state.title, 'meta'),
   ]
   for (const [k, v] of Object.entries(fields)) body.push(make('b', info.labels[k]), make('p', v))
+  if (state.source === 'cua') {
+    const method = state.clickMode === 'system' ? '系统鼠标点击' : '窗口点击'
+    body.push(make('p', 'DSH · ' + method + '。将激活所选应用并逐栏输入，仅在提示时点击指定病历栏，其余时间请勿操作键鼠，按 Esc 停止。仅限模拟资料，工具日志可能记录文本。', 'advice'))
+  }
+  if (draftVisit && draftVisit !== visit) body.unshift(make('p', '注意：此草稿曾关联 ' + draftVisit + '，当前为 ' + visit + '。请确认是同一份模拟记录，否则返回并开始新接诊。', 'advice'))
   if (draft.warnings.length) body.push(make('p', draft.warnings.join('\n'), 'advice'))
   body.push(make('p', '只填写空栏，不提交或签名。填写过程中按 Esc 可停止。', 'sub'))
   modal('核对后填写 ' + Object.keys(fields).length + ' 项', body, [
@@ -1741,14 +1859,14 @@ bind('fill', async () => {
         close()
         await observe()
         if (
-          token !== revision ||
+          token !== revision || targetToken !== state.token ||
           locked ||
           state.blocked ||
           working() ||
           JSON.stringify(chosen()) !== JSON.stringify(fields)
         )
           throw Error('病历或草稿发生变化，请重新核对。')
-        await execute({ visit, fields, mode })
+        await execute({ visit, fields, token: targetToken })
       },
       'primary',
     ),
@@ -1756,7 +1874,7 @@ bind('fill', async () => {
 })
 bind('undo', () =>
   confirmAction('撤销上次填写？', '仅撤销本次患者最近一次由助手写入、且之后未修改的字段。', '撤销填写', () =>
-    execute({ visit: bound.id, mode, undo: true }),
+    execute({ visit: bound.id, token: bound.token, undo: true }),
   ),
 )
 document.addEventListener('keydown', (e) => {
@@ -1765,11 +1883,12 @@ document.addEventListener('keydown', (e) => {
     guard(() => call('stop'))
   }
 })
-window.clinic.progress(({ key, undo, stop }) => {
+window.clinic.progress(({ key, undo, stop, needsFocus }) => {
   if (stop) {
     if (busy) guard(() => call('stop'))
     return
   }
+  if (needsFocus) return status('请在 10 秒内单击病历的「' + info.labels[key] + '」输入框，核对焦点后继续。Esc 停止。', true)
   status((undo ? '正在撤销' : '正在填写') + info.labels[key] + '…')
 })
 guard(async () => {
@@ -1786,6 +1905,6 @@ guard(async () => {
   renderTurns()
   await summarize()
   setInterval(() => {
-    if (!busy) guard(observe)
+    if (!busy && !selecting && state.source === 'dom') guard(observe)
   }, 480)
 })

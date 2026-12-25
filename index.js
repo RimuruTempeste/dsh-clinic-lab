@@ -5,7 +5,6 @@ import paths from './runtime/paths.cjs'
 import speech from './plugin/lib/speech.cjs'
 import cua from './plugin/lib/cua.cjs'
 import isolatedCUA from './plugin/lib/isolated.cjs'
-import controls from './plugin/lib/controls.cjs'
 
 export const name = 'clinic-lab'
 export const inject = ['commands', 'agents', 'tools', 'llm']
@@ -36,7 +35,7 @@ export function apply(ctx) {
   const command = {
     definitionId: 'dsh-plugin-clinic-lab',
     name: 'clinic',
-    description: '打开门诊听记 · 眼科仿真工作站与病历悬浮窗',
+    description: '打开门诊听记 · 独立病历悬浮窗',
     async handler({ agent, rawInput }) {
       if (rawInput?.trim())
         return { kind: 'error', text: '请直接输入 /clinic，模拟问诊内容请在本地浮窗内录入。' }
@@ -64,7 +63,7 @@ export function apply(ctx) {
         const askSession = (message, labels) =>
           new Promise((resolve) => {
             const label = labels.find((v) => ['本会话允许', 'Allow for this session'].includes(v))
-            if (!label || question || child !== proc || !/(?:electron|cliniclab|门诊听记)/i.test(message))
+            if (!label || question || child !== proc || !message)
               return resolve(null)
             const key = ++serial
             question = {
@@ -115,10 +114,8 @@ export function apply(ctx) {
                 event: 'connected',
                 model,
                 speech: localSpeech(ctx)?.preparation.phase || null,
-                cua:
-                  !!boundAgent &&
-                  !!isolatedCUA.launcher() &&
-                  !!ctx.get('tools')?.get('cua_run_code', boundAgent),
+                cua: !!isolatedCUA.launcher() && !!ctx.get('cuaAccess') &&
+                  (!boundAgent || !!ctx.get('tools')?.get('cua_run_code', boundAgent)),
               })
               return
             }
@@ -172,25 +169,8 @@ export function apply(ctx) {
                 })
                 send({ id: q.id, value: model })
               } else if (q.action === 'cua') {
-                if (!boundAgent) throw Error('侧栏启动未绑定会话，电脑操作请使用仿真前端。')
-                const { visit, key, before, after } = q
-                if (
-                  !/^DEMO-00[123]$/.test(visit) ||
-                  !Object.hasOwn(controls.labels, key) ||
-                  typeof before !== 'string' ||
-                  !(after === null || typeof after === 'string') ||
-                  (before && after) ||
-                  [before, after].some((v) => v?.length > 3000)
-                )
-                  throw Error('非预期的仿真字段。')
-                const ok = await cua.viaHarness(
-                  ctx,
-                  boundAgent,
-                  { pid: proc.pid, os: process.platform, visit, name: controls.labels[key], before, after },
-                  signal,
-                  connection,
-                )
-                send({ id: q.id, value: ok })
+                const value = await cua.viaHarness(ctx, boundAgent, q.params, signal, connection)
+                send({ id: q.id, value })
               } else if (q.action === 'model') {
                 if (!model || !ctx.get('llm')) throw Error('当前 DSH 会话未提供模型。')
                 if (typeof q.text !== 'string' || !q.text.trim() || q.text.length > 18000)
