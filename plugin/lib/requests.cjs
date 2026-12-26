@@ -1,7 +1,7 @@
 // Oral requests can only populate a suggestion in the panel. The operator
 // chooses whether to open a local page or a confirmation; speech never writes.
 function requestOf(t) {
-  if (!t || t.role === '患者' || t.family) return null
+  if (!t || ['患者', '家属', '护士'].includes(t.role) || t.family) return null
   const s = t.text
     .trim()
     .replace(/[。.!！?？]+$/, '')

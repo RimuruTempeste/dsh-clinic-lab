@@ -150,6 +150,40 @@ test('Edge 精简表只把单独的空控件标记识别为空，保留实际文
   assert.throws(() => parseTree(tree('', '[0,0]').replace('demo001', '')), /门诊号为空/)
 })
 
+test('Electron 空 textarea 的 UIA Value 是 aria-label，不误报已有原文', () => {
+  const edit = (label, id, value, selection = 'unavailable') =>
+    '  - [42/7] Edit valueWritable=true selectionWritable=true "' + label + '" = ' +
+    JSON.stringify(value) + ' automationId="' + id + '" selection=' + selection +
+    ' patterns=["ScrollItem", "Value", "Text"]'
+  const tree = (overrides = {}, selection = 'unavailable') => [
+    '- [42/1] Document "眼科门诊医生工作站 · 仿真"',
+    '  - [42/2] Text "门诊号"',
+    '  - [42/3] Text "DEMO-001"',
+    edit('主诉', 'chief', overrides.chief ?? '主诉', selection),
+    edit('现病史', 'present', overrides.present ?? '现病史', selection),
+    edit('既往史', 'past', overrides.past ?? '既往史', selection),
+    edit('过敏史', 'allergy', overrides.allergy ?? '过敏史', selection),
+    edit('体格检查', 'exam', overrides.exam ?? '体格检查', selection),
+    edit('辅助检查结果', 'tests', overrides.tests ?? '辅助检查结果', selection),
+    edit('诊断', 'diagnosis', overrides.diagnosis ?? '诊断', selection),
+    edit('处置', 'plan', overrides.plan ?? '处置', selection),
+  ].join('\n')
+  const s = parseTree(tree())
+  assert.equal(s.id, 'DEMO-001')
+  assert.deepEqual(s.fields, {
+    chief: '', present: '', past: '', allergy: '', exam: '', tests: '',
+  })
+  assert.deepEqual(Object.keys(s.edits).sort(), ['allergy', 'chief', 'exam', 'past', 'present', 'tests'])
+  assert.equal(parseTree(tree({}, '[0,0]')).fields.chief, '')
+  assert.equal(parseTree(tree({ chief: '眼干' })).fields.chief, '眼干')
+  assert.equal(parseTree(tree({ chief: '主诉 3 天' })).fields.chief, '主诉 3 天')
+  assert.equal(parseTree(tree({ chief: '文字\uFFFC' })).fields.chief, '文字\uFFFC')
+  const readOnly = tree().replace('Edit valueWritable=true selectionWritable=true "主诉" = "主诉"',
+    'Edit valueWritable=false selectionWritable=true "主诉" = "主诉"')
+  assert.equal(parseTree(readOnly).edits.chief, null)
+  assert.equal(Object.hasOwn(parseTree(readOnly).fields, 'chief'), false)
+})
+
 test('Win32 精简版的多行编辑框按名称和编号核对，不允许整页、禁用或只读 Document', () => {
   const tree = [
     '- [42/1] Window "门诊病历 - Windows 客户端" patterns=["Transform", "Window"]',

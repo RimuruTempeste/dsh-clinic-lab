@@ -19,7 +19,12 @@ async function responseJson(response) {
   }
   if (!response.ok) {
     const message =
-      value?.error?.message || value?.message || value?.error_description || value?.error || body.slice(0, 240) || '请求失败'
+      value?.error?.message ||
+      value?.message ||
+      value?.error_description ||
+      value?.error ||
+      body.slice(0, 240) ||
+      '请求失败'
     throw Error('供应商返回 HTTP ' + response.status + '：' + String(message).slice(0, 240))
   }
   return value || {}
@@ -54,11 +59,14 @@ async function chat({
   model,
   messages,
   temperature = 0.1,
+  structured = false,
   maxTokens = 4000,
   fetchImpl = fetch,
   signal,
 }) {
-  const response = await fetchImpl(endpoint(baseUrl, '/chat/completions'), {
+  const url = endpoint(baseUrl, '/chat/completions')
+  const official = new URL(url).origin === 'https://api.deepseek.com'
+  const response = await fetchImpl(url, {
     method: 'POST',
     headers: { ...headers(apiKey), 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -66,16 +74,17 @@ async function chat({
       messages,
       temperature,
       max_tokens: maxTokens,
+      ...(official ? { thinking: { type: 'disabled' } } : {}),
+      ...(official && structured ? { response_format: { type: 'json_object' } } : {}),
       stream: false,
     }),
     signal: signal || AbortSignal.timeout(90000),
   })
   const value = await responseJson(response)
-  const content = value.choices?.[0]?.message?.content ?? value.output?.text ?? value.output_text ?? value.text ?? ''
+  const content =
+    value.choices?.[0]?.message?.content ?? value.output?.text ?? value.output_text ?? value.text ?? ''
   const text = Array.isArray(content)
-    ? content
-        .map((part) => (typeof part === 'string' ? part : part?.text || ''))
-        .join('')
+    ? content.map((part) => (typeof part === 'string' ? part : part?.text || '')).join('')
     : String(content)
   if (!text.trim()) throw Error('模型没有返回文字。')
   return text.trim()

@@ -136,11 +136,14 @@ test('模型返回格式异常、非原文、篡改数值、捏造字段时不�
   assert.match(malicious.warnings.join(''), /未通过/)
   assert.match(buildPrompt(demo), /evidence/)
 })
-test('模型仅可补足有原文依据的缺项', () => {
+test('模型仅可建议补足有原文依据的缺项，未经确认不得改动草稿', () => {
   const t = '医生：主诉：眼前像隔了一层纱两天。'
   const value = '眼前像隔了一层纱两天。'
   const valid = { fields: { chief: value }, evidence: { chief: ['主诉：' + value] } }
-  assert.equal(validate(t, normalizeModel(valid, t)).fields.chief, value)
+  const proposed = validate(t, normalizeModel(valid, t))
+  assert.equal(proposed.fields.chief, '')
+  assert.equal(proposed.suggestions[0].value, value)
   valid.fields.chief = '眼前像隔了一层纱五天。'
+  assert.equal(normalizeModel(valid, t).suggestions, undefined)
   assert.equal(validate(t, normalizeModel(valid, t)).fields.chief, '')
 })

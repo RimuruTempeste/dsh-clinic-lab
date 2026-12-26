@@ -1,8 +1,9 @@
 const { _electron: electron } = require('playwright-core')
-const { electron: executablePath, entry, env } = require('../runtime/paths.cjs')
+const { electron: executablePath, entry } = require('../runtime/paths.cjs')
 const assert = require('assert/strict')
 ;(async () => {
-  const app = await electron.launch({ executablePath, args: [entry], env: env(), timeout: 15000 })
+  const isolated = require('./isolated-env.cjs')()
+  const app = await electron.launch({ executablePath, args: [entry], env: isolated.env, timeout: 15000 })
   try {
     app.on('window', (p) => {
       p.on('pageerror', (e) => console.error('PAGE ERROR', e))
@@ -37,6 +38,22 @@ const assert = require('assert/strict')
       done = () => ui.waitForFunction(() => !document.getElementById('fill').classList.contains('stop'))
     const read = (k) => sim.locator('#' + k).inputValue()
     await ui.waitForSelector('#draft-chief')
+    await ui.locator('[data-tab="notes"]').click()
+    await click('proofread')
+    await ui.waitForSelector('.settings-provider-form input[type=url]')
+    assert.equal(await ui.inputValue('.settings-provider-form input[type=url]'), 'https://api.deepseek.com')
+    assert.equal(
+      await ui.inputValue('.settings-provider-form input[placeholder="供应商的模型名称"]'),
+      'deepseek-flash',
+    )
+    assert.equal(await ui.inputValue('.settings-provider-form input[type=password]'), '')
+    await ui.locator('#choices .outline').click()
+    await ui.waitForFunction(() =>
+      document.querySelector('.settings-notice')?.textContent.includes('API Key'),
+    )
+    await click('dismiss')
+    await ui.locator('[data-tab="draft"]').click()
+    console.log('默认 DeepSeek 地址、模型及缺少密钥提示通过')
     const mic = await ui.evaluate(async () => {
       const c = new AudioContext({ sampleRate: 16000 })
       try {

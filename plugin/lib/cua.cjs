@@ -68,7 +68,13 @@ function parseTree(tree) {
       // blank input. Never strip embedded markers or treat richer documents as empty.
       const emptyEdit = role === 'Edit' && value === '\uFFFC' && /\bvalueWritable=true\b/.test(meta) &&
         /\bpatterns=\[[^\]]*"Value"/.test(props) && /\bselection=(?:\[0,\s*0\]|unavailable\b)/.test(meta)
-      const text = emptyEdit ? '' : value?.replace(/\r\n/g, '\n')
+      // Electron/Chromium also exposes a blank textarea's aria-label as its
+      // Value ("主诉" = "主诉"). Only an editable, Value-pattern Edit whose
+      // entire value equals its accessible name is treated as empty; real
+      // content that merely contains the label stays untouched.
+      const labelValue = role === 'Edit' && name !== '' && value === name &&
+        /\bvalueWritable=true\b/.test(meta) && /\bpatterns=\[[^\]]*"Value"/.test(props)
+      const text = emptyEdit || labelValue ? '' : value?.replace(/\r\n/g, '\n')
       if (nativeBox) nativeKeys.add(key)
       if (key === 'visit') visits.push(text?.trim() || '')
       else if (key) {

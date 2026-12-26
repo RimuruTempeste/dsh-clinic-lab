@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline'
 import { existsSync } from 'node:fs'
 import paths from './runtime/paths.cjs'
 import speech from './plugin/lib/speech.cjs'
+import proofread from './plugin/lib/proofread.cjs'
 import cua from './plugin/lib/cua.cjs'
 import isolatedCUA from './plugin/lib/isolated.cjs'
 
@@ -146,15 +147,14 @@ export function apply(ctx) {
                 const registry = ctx.get('agents') || ctx.agents,
                   live = registry?.list?.() || [],
                   target =
-                    boundAgent && live.includes(boundAgent)
-                      ? boundAgent
-                      : live.length === 1
-                        ? live[0]
-                        : null
+                    boundAgent && live.includes(boundAgent) ? boundAgent : live.length === 1 ? live[0] : null
                 if (!target) {
-                  if (!live.length)
-                    throw Error('当前没有活动的 DSH 会话。请先打开一个会话，再点击绑定。')
-                  throw Error('当前有 ' + live.length + ' 个活动 DSH 会话，无法确定要绑定哪一个。请只保留目标会话后重试。')
+                  if (!live.length) throw Error('当前没有活动的 DSH 会话。请先打开一个会话，再点击绑定。')
+                  throw Error(
+                    '当前有 ' +
+                      live.length +
+                      ' 个活动 DSH 会话，无法确定要绑定哪一个。请只保留目标会话后重试。',
+                  )
                 }
                 route = target.model?.current?.() || target.options || {}
                 if (!route.provider || !route.model) throw Error('当前 DSH 会话尚未选择可用的语言模型。')
@@ -173,20 +173,31 @@ export function apply(ctx) {
                 send({ id: q.id, value })
               } else if (q.action === 'model') {
                 if (!model || !ctx.get('llm')) throw Error('当前 DSH 会话未提供模型。')
-                if (typeof q.text !== 'string' || !q.text.trim() || q.text.length > 18000)
+                if (
+                  !Array.isArray(q.text) ||
+                  !q.text.length ||
+                  q.text.reduce((n, t) => n + t.text.length, 0) > 18000
+                )
                   throw Error('模型整理限 1–18000 字。')
+                const correcting = q.task === 'proofread'
+                const prompt = correcting ? proofread.prompt(q.text) : speech.buildPrompt(q.text, q.fields)
                 let output = ''
                 for await (const chunk of ctx.get('llm').stream({
                   ...model,
                   signal,
-                  messages: [{ role: 'user', content: [{ type: 'text', text: speech.buildPrompt(q.text) }] }],
+                  messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
                 })) {
                   if (chunk.type === 'text-delta') output += chunk.text
                   if (chunk.type === 'error' || output.length > 40000)
                     throw Error('模型返回异常，请使用本地草稿。')
                 }
                 if (!output) throw Error('模型没有返回文字，已保留本地结果。')
-                send({ id: q.id, value: speech.normalizeModel(output, q.text) })
+                send({
+                  id: q.id,
+                  value: correcting
+                    ? proofread.parse(output, q.text)
+                    : speech.normalizeModel(output, q.text, q.fields),
+                })
               }
             } catch (err) {
               send({

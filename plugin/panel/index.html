@@ -47,10 +47,14 @@
         <section id="draft">
           <div class="subtitle">
             <strong>待填字段</strong><i></i>
+            <button id="aiDraft" class="link" hidden>AI 提取</button>
             <button class="link" id="refresh" hidden>重新识别</button>
             <label class="check" id="previewLabel"><input type="checkbox" id="ghost" />病历上预览</label>
           </div>
+          <div id="summary" aria-live="polite" hidden></div>
+          <div id="review" aria-live="polite" hidden></div>
           <div id="fields"></div>
+          <div id="pending" hidden></div>
           <div class="advice">
             <div class="row"><b>核对提醒</b><i></i><button id="goRef">查参考书 ↗</button></div>
             <div id="warnings"></div>
@@ -60,8 +64,10 @@
         <section id="notes" hidden>
           <div class="subtitle">
             <strong>问诊记录</strong><i></i><button id="edit" class="link">编辑全文</button>
+            <button id="proofread" class="primary">文字纠错</button>
           </div>
-          <div id="statement">点击片段可回听，点说话人可更正身份。请核对分组。</div>
+          <div id="statement">逐段核对说话人。家属发言单独列出，确认归属后再采用。</div>
+          <div id="corrections" aria-live="polite" hidden></div>
           <div id="turns"></div>
           <textarea
             id="script"

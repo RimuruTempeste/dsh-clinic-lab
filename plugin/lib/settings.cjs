@@ -5,6 +5,12 @@ const fs = require('node:fs'),
 const languages = new Set(['auto', 'zh', 'en', 'yue', 'ja', 'ko'])
 const asrModes = new Set(['local', 'dsh', 'api'])
 const llmModes = new Set(['dsh', 'api'])
+const deepseek = Object.freeze({
+  id: 'deepseek-official',
+  name: 'DeepSeek API',
+  baseUrl: 'https://api.deepseek.com',
+  model: 'deepseek-flash',
+})
 const localModelTypes = new Set(['sensevoice', 'whisper', 'paraformer', 'transducer', 'qwen3-asr'])
 const providers = new Set(['cpu', 'cuda'])
 const dtypes = new Set(['float32', 'float16', 'bfloat16'])
@@ -27,7 +33,7 @@ function builtinLocalProfile() {
 
 function defaults() {
   return {
-    version: 1,
+    version: 2,
     asr: {
       mode: 'local',
       localProfiles: [builtinLocalProfile()],
@@ -36,9 +42,9 @@ function defaults() {
       activeProfileId: '',
     },
     llm: {
-      mode: 'dsh',
-      profiles: [],
-      activeProfileId: '',
+      mode: 'api',
+      profiles: [{ ...deepseek }],
+      activeProfileId: deepseek.id,
       temperature: 0.1,
     },
   }
@@ -57,7 +63,9 @@ const endpoint = (value) => {
   }
 }
 const profileId = (value, prefix) =>
-  typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value) ? value : prefix + '-' + Date.now().toString(36)
+  typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value)
+    ? value
+    : prefix + '-' + Date.now().toString(36)
 
 function normalizeProfiles(list, kind) {
   const seen = new Set()
@@ -93,26 +101,26 @@ function normalizeLocalProfiles(list) {
       seen.add(id)
       const tail = Number.parseInt(raw.tailPaddings, 10),
         item = {
-        id,
-        name: text(raw.name, 60, '未命名本地模型'),
-        modelType: localModelTypes.has(raw.modelType) ? raw.modelType : 'sensevoice',
-        modelDir: text(raw.modelDir, 1024),
-        modelFile: text(raw.modelFile, 260, 'model.int8.onnx'),
-        tokensFile: text(raw.tokensFile, 260, 'tokens.txt'),
-        encoderFile: text(raw.encoderFile, 260, 'encoder.onnx'),
-        decoderFile: text(raw.decoderFile, 260, 'decoder.onnx'),
-        joinerFile: text(raw.joinerFile, 260, 'joiner.onnx'),
-        pythonPath: text(raw.pythonPath, 1024),
-        dtype: dtypes.has(raw.dtype) ? raw.dtype : 'float32',
-        maxNewTokens: Math.max(64, Math.min(2048, Number.parseInt(raw.maxNewTokens, 10) || 512)),
-        language: languages.has(raw.language) ? raw.language : 'zh',
-        threads: Math.max(1, Math.min(16, Number.parseInt(raw.threads, 10) || 3)),
-        provider: providers.has(raw.provider) ? raw.provider : 'cpu',
-        useInverseTextNormalization: raw.useInverseTextNormalization !== false,
-        task: raw.task === 'translate' ? 'translate' : 'transcribe',
-        tailPaddings: Number.isFinite(tail) ? Math.max(-1, Math.min(5000, tail)) : 1000,
-        builtIn: raw.builtIn === true && id === 'builtin-sensevoice',
-      }
+          id,
+          name: text(raw.name, 60, '未命名本地模型'),
+          modelType: localModelTypes.has(raw.modelType) ? raw.modelType : 'sensevoice',
+          modelDir: text(raw.modelDir, 1024),
+          modelFile: text(raw.modelFile, 260, 'model.int8.onnx'),
+          tokensFile: text(raw.tokensFile, 260, 'tokens.txt'),
+          encoderFile: text(raw.encoderFile, 260, 'encoder.onnx'),
+          decoderFile: text(raw.decoderFile, 260, 'decoder.onnx'),
+          joinerFile: text(raw.joinerFile, 260, 'joiner.onnx'),
+          pythonPath: text(raw.pythonPath, 1024),
+          dtype: dtypes.has(raw.dtype) ? raw.dtype : 'float32',
+          maxNewTokens: Math.max(64, Math.min(2048, Number.parseInt(raw.maxNewTokens, 10) || 512)),
+          language: languages.has(raw.language) ? raw.language : 'zh',
+          threads: Math.max(1, Math.min(16, Number.parseInt(raw.threads, 10) || 3)),
+          provider: providers.has(raw.provider) ? raw.provider : 'cpu',
+          useInverseTextNormalization: raw.useInverseTextNormalization !== false,
+          task: raw.task === 'translate' ? 'translate' : 'transcribe',
+          tailPaddings: Number.isFinite(tail) ? Math.max(-1, Math.min(5000, tail)) : 1000,
+          builtIn: raw.builtIn === true && id === 'builtin-sensevoice',
+        }
       return item
     })
     .filter(Boolean)
@@ -138,7 +146,9 @@ function create({ home, safeStorage }) {
   }
   function readSecrets() {
     const value = readJson(secretFile, { version: 1, values: {} })
-    return value?.version === 1 && value.values && typeof value.values === 'object' ? value : { version: 1, values: {} }
+    return value?.version === 1 && value.values && typeof value.values === 'object'
+      ? value
+      : { version: 1, values: {} }
   }
   function load() {
     const raw = readJson(file, {}),
@@ -150,7 +160,10 @@ function create({ home, safeStorage }) {
       base.asr.localProfiles = normalizeLocalProfiles(asr.localProfiles)
     } else if (asr.local && typeof asr.local === 'object') {
       base.asr.localProfiles[0].language = languages.has(asr.local.language) ? asr.local.language : 'zh'
-      base.asr.localProfiles[0].threads = Math.max(1, Math.min(16, Number.parseInt(asr.local.threads, 10) || 3))
+      base.asr.localProfiles[0].threads = Math.max(
+        1,
+        Math.min(16, Number.parseInt(asr.local.threads, 10) || 3),
+      )
     }
     base.asr.activeLocalProfileId = base.asr.localProfiles.some((p) => p.id === asr.activeLocalProfileId)
       ? asr.activeLocalProfileId
@@ -159,9 +172,15 @@ function create({ home, safeStorage }) {
     base.asr.activeProfileId = base.asr.profiles.some((p) => p.id === asr.activeProfileId)
       ? asr.activeProfileId
       : base.asr.profiles[0]?.id || ''
-    base.llm.mode = llmModes.has(llm.mode) ? llm.mode : base.llm.mode
-    base.llm.temperature = Math.max(0, Math.min(1, Number.isFinite(Number(llm.temperature)) ? Number(llm.temperature) : 0.1))
-    base.llm.profiles = normalizeProfiles(llm.profiles, 'llm')
+    // 旧版未配置过供应商时只有一个空的 DSH 默认项。保留用户已有的档案和显式选择。
+    if (raw.version === 2 || llm.profiles?.length) {
+      base.llm.mode = llmModes.has(llm.mode) ? llm.mode : base.llm.mode
+      base.llm.profiles = normalizeProfiles(llm.profiles, 'llm')
+    }
+    base.llm.temperature = Math.max(
+      0,
+      Math.min(1, Number.isFinite(Number(llm.temperature)) ? Number(llm.temperature) : 0.1),
+    )
     base.llm.activeProfileId = base.llm.profiles.some((p) => p.id === llm.activeProfileId)
       ? llm.activeProfileId
       : base.llm.profiles[0]?.id || ''
@@ -220,7 +239,8 @@ function create({ home, safeStorage }) {
         ids = new Set(profiles.map((item) => item.id))
       for (const item of profiles) {
         const key = ref(kind, item.id)
-        if (item.clearKey) {
+        const previous = state[kind].profiles.find((p) => p.id === item.id)
+        if (item.clearKey || (!item.apiKey && previous && previous.baseUrl !== item.baseUrl)) {
           delete secrets.values[key]
         } else if (item.apiKey) {
           pendingKeys.push([key, item.apiKey])
@@ -242,13 +262,23 @@ function create({ home, safeStorage }) {
     return publicSettings()
   }
 
-  function resolveApi(kind, id = state[kind].activeProfileId) {
-    const profile = state[kind].profiles.find((item) => item.id === id)
+  function resolveApi(kind, id = state[kind].activeProfileId, draft) {
+    const saved = state[kind].profiles.find((item) => item.id === id)
+    const profile = draft ? normalizeProfiles(draft.profiles, kind).find((p) => p.id === id) : saved
     if (!profile) throw Error('请先添加并选择 API 供应商。')
     if (!profile.baseUrl) throw Error('请填写有效的 API 地址（http 或 https）。')
     if (!profile.model) throw Error('请填写模型名称。')
-    const entry = readSecrets().values[ref(kind, profile.id)]
-    return { ...clone(profile), apiKey: entry ? decrypt(entry) : '' }
+    const entry =
+      !profile.clearKey && saved?.baseUrl === profile.baseUrl && readSecrets().values[ref(kind, profile.id)]
+    const apiKey = profile.apiKey || (entry ? decrypt(entry) : '')
+    if (kind === 'llm' && new URL(profile.baseUrl).hostname === 'api.deepseek.com' && !apiKey)
+      throw Error('请先在语言模型设置中填写 DeepSeek API Key。')
+    const result = { ...clone(profile), apiKey }
+    if (kind === 'llm') {
+      const value = Number(draft?.temperature ?? state.llm.temperature)
+      result.temperature = Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0.1
+    }
+    return result
   }
 
   function resolveLocal(id = state.asr.activeLocalProfileId) {
@@ -269,4 +299,4 @@ function create({ home, safeStorage }) {
   }
 }
 
-module.exports = { create }
+module.exports = { create, deepseek }

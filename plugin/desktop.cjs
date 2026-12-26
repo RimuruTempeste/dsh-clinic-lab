@@ -25,6 +25,7 @@ const refs = require('./lib/references.cjs'),
 const { requestOf } = require('./lib/requests.cjs')
 const preferences = require('./lib/settings.cjs').create({ home, safeStorage })
 const providers = require('./lib/providers.cjs')
+const proofread = require('./lib/proofread.cjs')
 const qwenProvider = require('./lib/qwen-provider.cjs')
 const dir = path.join(home, 'books')
 const embedded = process.argv.includes('--clinic-dsh')
@@ -165,7 +166,8 @@ async function recognize({ samples, group }) {
   let text
   if (engine === 'local') {
     const profile = preferences.resolveLocal()
-    if (profile.modelType === 'qwen3-asr') text = await qwenProvider.transcribeWav(wavBuffer(samples), profile)
+    if (profile.modelType === 'qwen3-asr')
+      text = await qwenProvider.transcribeWav(wavBuffer(samples), profile)
     else {
       local = await ask((q) => worker.postMessage(q), {
         samples,
@@ -312,9 +314,10 @@ app
         encryptionAvailable: !!safeStorage?.isEncryptionAvailable?.(),
       }),
       settingsInfo = () => preferences.publicSettings(capabilities()),
-      llmTarget = () => {
-        const config = preferences.load().llm
-        if (config.mode === 'dsh') {
+      llmTarget = (mode) => {
+        preferences.load()
+        const config = preferences.publicSettings().llm
+        if ((mode || config.mode) === 'dsh') {
           if (!connected.model)
             return {
               mode: 'dsh',
@@ -342,13 +345,15 @@ app
             ready: false,
             reason: '请在助手设置中选择并完善 API 模型配置。',
           }
+        const needsKey = new URL(profile.baseUrl).hostname === 'api.deepseek.com' && !profile.hasKey
         return {
           mode: 'api',
           name: profile.name,
           provider: profile.name,
           model: profile.model,
           baseUrl: profile.baseUrl,
-          ready: true,
+          ready: !needsKey,
+          reason: needsKey ? '请在语言模型设置中填写 DeepSeek API Key。' : '',
         }
       }
     const routes = {
@@ -390,11 +395,12 @@ app
         preferences.save(value)
         return { settings: settingsInfo(), llm: llmTarget() }
       },
-      async testLlm() {
-        const target = llmTarget()
-        if (!target.ready) throw Error(target.reason || '当前模型配置不完整。')
-        if (target.mode === 'dsh') return { ok: true, message: 'DSH 当前会话模型可用。' }
-        const profile = preferences.resolveApi('llm')
+      async testLlm(draft) {
+        if (draft?.mode === 'dsh') {
+          if (!connected.model) throw Error('请先绑定 DSH 会话模型。')
+          return { ok: true, message: 'DSH 会话已绑定，未发起模型请求。' }
+        }
+        const profile = preferences.resolveApi('llm', draft?.activeProfileId, draft)
         const reply = await providers.chat({
           ...profile,
           messages: [{ role: 'user', content: '只回复 OK' }],
@@ -410,7 +416,10 @@ app
             qwenProvider.validate(profile)
             await qwenProvider.transcribeWav(providers.silenceWav(1000), profile)
           } else require('./lib/asr.cjs').buildRecognizerConfig(profile)
-          return { ok: true, message: '本地模型配置与文件可用：' + profile.name + '（' + profile.modelType + '）。' }
+          return {
+            ok: true,
+            message: '本地模型配置与文件可用：' + profile.name + '（' + profile.modelType + '）。',
+          }
         }
         if (config.mode === 'dsh') {
           if (!['standby', 'ready'].includes(connected.speech)) throw Error('DSH 本地 ASR 尚未就绪。')
@@ -449,23 +458,32 @@ app
       async bindSessionModel() {
         const target = await host('bindModel')
         connected.model = target
-        const llm = llmTarget()
+        const llm = llmTarget('dsh')
         return { llm, model: llm.ready ? llm : null }
       },
-      async model(text) {
-        if (typeof text !== 'string' || !text.trim() || text.length > 18000) throw Error('模型整理限 1–18000 字。')
+      async model({ turns, fields, task, target: expected }) {
+        const text = speech.extract(turns).turns
+        const size = text.reduce((n, t) => n + t.text.length, 0)
+        if (!size || size > 18000) throw Error('模型整理限 1–18000 字。')
         const target = llmTarget()
         if (!target.ready) throw Error(target.reason || '当前模型配置不可用。')
-        if (target.mode === 'dsh') return host('model', { text })
+        if (expected && ['mode', 'model', 'provider', 'baseUrl'].some((k) => expected[k] !== target[k]))
+          throw Error('模型配置已变化，请重新确认。')
+        const correcting = task === 'proofread'
+        if (target.mode === 'dsh')
+          return host('model', { text, fields: correcting ? undefined : fields, task })
         const profile = preferences.resolveApi('llm')
         const output = await providers.chat({
           ...profile,
-          messages: [{ role: 'user', content: speech.buildPrompt(text) }],
+          structured: true,
+          messages: [
+            { role: 'user', content: correcting ? proofread.prompt(text) : speech.buildPrompt(text, fields) },
+          ],
         })
-        return speech.normalizeModel(output, text)
+        return correcting ? proofread.parse(output, text) : speech.normalizeModel(output, text, fields)
       },
       extract: (text) => {
-        const data = speech.extract(String(text).slice(0, 36000))
+        const data = speech.extract(Array.isArray(text) ? text : String(text).slice(0, 36000))
         data.request = requestOf(data.turns.at(-1))
         return data
       },
