@@ -10,11 +10,22 @@ async function operate(cua, params) {
   // DSH's cua_run_code facade reports `windows`; other layers use the Node `win32` name.
   if (!['win32', 'windows'].includes(cap.platform)) throw Error('当前窗口视觉填写仅支持 Windows。')
   const apps = (await cua.listApps()).filter((a) => a.isRunning !== false)
-  let matches = []
-  if (target && typeof target.exe === 'string' && target.exe) matches = apps.filter((a) => a.id === target.exe)
-  if (!matches.length && target && typeof target.appName === 'string' && target.appName) {
-    const name = target.appName.toLowerCase()
+  // Windows paths are case-insensitive and may use either slash. Some apps
+  // also have an alias identity instead of their exe path (Edge reports
+  // `MSEdge` on this DSH build), so fall back to the process/display name.
+  const pathKey = (p) => String(p || '').replace(/\//g, '\\').toLowerCase()
+  const exe = target && typeof target.exe === 'string' ? target.exe : ''
+  const appName = target && typeof target.appName === 'string' ? target.appName : ''
+  let matches = exe ? apps.filter((a) => pathKey(a.id) === pathKey(exe)) : []
+  if (!matches.length && appName) {
+    const name = appName.toLowerCase()
     matches = apps.filter((a) => String(a.displayName || '').toLowerCase() === name)
+    if (!matches.length) {
+      matches = apps.filter((a) => {
+        const id = pathKey(a.id)
+        return id === name || id.endsWith('\\' + name + '.exe')
+      })
+    }
   }
   if (matches.length !== 1) throw Error('目标窗口所属的应用已关闭，请重新选择窗口。')
   const app = await cua.getApp(matches[0].id)

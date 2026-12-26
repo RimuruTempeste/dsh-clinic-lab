@@ -95,6 +95,24 @@ test('应用按 exe 精确匹配，缺失 exe 时可用显示名兜底；找不�
   await assert.rejects(operate(hidden.cua, probe), /目标窗口已关闭或不可见/)
 })
 
+test('应用 id 不是 exe 路径时也兼容：别名、路径大小写和进程名兜底', async () => {
+  const alias = fakeCua({ apps: [{ id: 'MSEdge', displayName: 'msedge', isRunning: true }] })
+  assert.equal((await operate(alias.cua, { op: 'probe', target: { ...target, exe: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', appName: 'msedge' } })).ok, true)
+  assert.deepEqual(alias.calls.getApp, ['MSEdge'])
+
+  const cased = fakeCua({ apps: [{ id: 'c:/Clinic/clinic.exe', displayName: '别的名字', isRunning: true }] })
+  assert.equal((await operate(cased.cua, probe)).ok, true)
+  assert.deepEqual(cased.calls.getApp, ['c:/Clinic/clinic.exe'])
+
+  const byExeName = fakeCua({ apps: [{ id: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', displayName: 'Google Chrome', isRunning: true }] })
+  assert.equal((await operate(byExeName.cua, { op: 'probe', target: { ...target, exe: '', appName: 'chrome' } })).ok, true)
+  assert.deepEqual(byExeName.calls.getApp, ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])
+
+  const ambiguous = fakeCua({ apps: [{ id: 'MSEdge', displayName: 'msedge', isRunning: true }, { id: 'C:\\x\\msedge.exe', displayName: 'msedge', isRunning: true }] })
+  await assert.rejects(operate(ambiguous.cua, { op: 'probe', target: { ...target, exe: 'C:\\nope\\msedge.exe', appName: 'msedge' } }), /目标窗口所属的应用已关闭/)
+  assert.deepEqual(ambiguous.calls.getApp, [])
+})
+
 test('锁屏或非 Windows 时不会触碰窗口', async () => {
   const locked = fakeCua()
   locked.cua.getCapabilities = async () => ({ platform: 'windows', sessionLocked: true, systemInput: true })
