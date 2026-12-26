@@ -9,8 +9,9 @@ const probe = { op: 'probe', target }
 const fill = { op: 'fill', target, point: [500, 250], text: '眼红 3 天' }
 
 function fakeCua({ systemInput = true, apps, windows, clickResult = { dispatched: true } } = {}) {
-  const calls = { click: [], pressKey: [], typeText: [], getApp: [], getWindow: [] }
+  const calls = { click: [], pressKey: [], typeText: [], getApp: [], getWindow: [], observe: [] }
   const win = {
+    getAccessibilityTree: async (options) => { calls.observe.push(options); return 'Window "门诊病历"' },
     click: async (point, options) => { calls.click.push([point, options]); return clickResult },
     pressKey: async (key, modifiers, options) => { calls.pressKey.push([key, modifiers, options]); return { dispatched: true } },
     typeText: async (text) => { calls.typeText.push(text); return { dispatched: true } },
@@ -20,7 +21,7 @@ function fakeCua({ systemInput = true, apps, windows, clickResult = { dispatched
     getWindow: async (id) => { calls.getWindow.push(id); return win },
   }
   const cua = {
-    getCapabilities: async () => ({ platform: 'win32', sessionLocked: false, systemInput }),
+    getCapabilities: async () => ({ platform: 'windows', sessionLocked: false, systemInput }),
     listApps: async () => apps || [{ id: EXE, displayName: 'Clinic', isRunning: true }],
     getApp: async (id) => { calls.getApp.push(id); return app },
   }
@@ -34,6 +35,7 @@ test('查看窗口操作只确认应用、可见窗口和键鼠权限，不点�
   assert.deepEqual(f.calls.getApp, [EXE])
   assert.deepEqual(f.calls.click, [])
   assert.deepEqual(f.calls.typeText, [])
+  assert.deepEqual(f.calls.observe, [])
 })
 
 test('视觉定位后的填写：相对坐标点击，清空后输入', async () => {
@@ -41,12 +43,32 @@ test('视觉定位后的填写：相对坐标点击，清空后输入', async ()
   const result = await operate(f.cua, { ...fill, clear: true, system: true })
   assert.deepEqual(result, { ok: true })
   assert.deepEqual(f.calls.getWindow, ['111'])
+  assert.deepEqual(f.calls.observe, [{ maxElements: 24, maxDepth: 2 }])
   assert.deepEqual(f.calls.click, [[[500, 250], { relative: true, useSystemInput: true }]])
   assert.deepEqual(f.calls.pressKey, [
     ['a', ['ctrl'], { useSystemInput: true }],
     ['backspace', [], { useSystemInput: true }],
   ])
   assert.deepEqual(f.calls.typeText, ['眼红 3 天'])
+})
+
+test('相对坐标点击前先观察目标窗口，观察失败时不碰键鼠', async () => {
+  const order = []
+  const f = fakeCua()
+  const win = await f.cua.getApp(EXE).then((app) => app.getWindow('111'))
+  const baseObserve = win.getAccessibilityTree
+  const baseClick = win.click
+  win.getAccessibilityTree = async (options) => { order.push('observe'); return baseObserve(options) }
+  win.click = async (point, options) => { order.push('click'); return baseClick(point, options) }
+  await operate(f.cua, fill)
+  assert.deepEqual(order, ['observe', 'click'])
+
+  const failed = fakeCua()
+  const failedWin = await failed.cua.getApp(EXE).then((app) => app.getWindow('111'))
+  failedWin.getAccessibilityTree = async () => { throw new Error('OBSERVATION_REQUIRED') }
+  await assert.rejects(operate(failed.cua, fill), /OBSERVATION_REQUIRED/)
+  assert.deepEqual(failed.calls.click, [])
+  assert.deepEqual(failed.calls.typeText, [])
 })
 
 test('只有服务支持系统键鼠且请求了 system 时才走系统输入', async () => {
@@ -75,9 +97,13 @@ test('应用按 exe 精确匹配，缺失 exe 时可用显示名兜底；找不�
 
 test('锁屏或非 Windows 时不会触碰窗口', async () => {
   const locked = fakeCua()
-  locked.cua.getCapabilities = async () => ({ platform: 'win32', sessionLocked: true, systemInput: true })
+  locked.cua.getCapabilities = async () => ({ platform: 'windows', sessionLocked: true, systemInput: true })
   await assert.rejects(operate(locked.cua, probe), /解锁 Windows 桌面/)
   assert.deepEqual(locked.calls.getApp, [])
+
+  const nodeNamed = fakeCua()
+  nodeNamed.cua.getCapabilities = async () => ({ platform: 'win32', sessionLocked: false, systemInput: true })
+  assert.equal((await operate(nodeNamed.cua, probe)).ok, true)
 
   const mac = fakeCua()
   mac.cua.getCapabilities = async () => ({ platform: 'darwin', sessionLocked: false, systemInput: true })
@@ -105,6 +131,29 @@ test('系统键鼠分发被拒绝时报错且不继续输入', async () => {
   await assert.rejects(operate(f.cua, { ...fill, system: true }), /未能向窗口发送键鼠操作/)
   assert.deepEqual(f.calls.typeText, [])
   assert.deepEqual(f.calls.pressKey, [])
+})
+
+test('键鼠遇到短暂 USER_ACTIVE 时等待后重试，真拒绝立刻报错', async () => {
+  const f = fakeCua()
+  const win = await f.cua.getApp(EXE).then((app) => app.getWindow('111'))
+  const baseType = win.typeText
+  let attempts = 0
+  win.typeText = async (text) => {
+    attempts += 1
+    if (attempts === 1) throw new Error('USER_ACTIVE: Recent user input on this PC. typeText was not performed.')
+    return baseType(text)
+  }
+  const started = Date.now()
+  assert.deepEqual(await operate(f.cua, fill), { ok: true })
+  assert.equal(attempts, 2)
+  assert.deepEqual(f.calls.typeText, ['眼红 3 天'])
+  assert.ok(Date.now() - started >= 1100)
+  assert.deepEqual(f.calls.pressKey, [])
+
+  const denied = fakeCua()
+  const deniedWin = await denied.cua.getApp(EXE).then((app) => app.getWindow('111'))
+  deniedWin.typeText = async () => { throw new Error('SESSION_LOCKED') }
+  await assert.rejects(operate(denied.cua, fill), /SESSION_LOCKED/)
 })
 
 test('生成程序只把病历文字当数据，不执行其中文本', async () => {

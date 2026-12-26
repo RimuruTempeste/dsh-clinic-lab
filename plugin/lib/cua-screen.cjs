@@ -7,7 +7,8 @@ async function operate(cua, params) {
   const { op, target } = params || {}
   const cap = await cua.getCapabilities()
   if (cap.sessionLocked) throw Error('请先解锁 Windows 桌面。')
-  if (cap.platform !== 'win32') throw Error('当前窗口视觉填写仅支持 Windows。')
+  // DSH's cua_run_code facade reports `windows`; other layers use the Node `win32` name.
+  if (!['win32', 'windows'].includes(cap.platform)) throw Error('当前窗口视觉填写仅支持 Windows。')
   const apps = (await cua.listApps()).filter((a) => a.isRunning !== false)
   let matches = []
   if (target && typeof target.exe === 'string' && target.exe) matches = apps.filter((a) => a.id === target.exe)
@@ -31,16 +32,35 @@ async function operate(cua, params) {
     throw Error('请核对字段文本。')
   const input = cap.systemInput === true && params.system === true ? { useSystemInput: true } : {}
   const check = (r) => { if (!r || r.dispatched !== true) throw Error('未能向窗口发送键鼠操作，请检查 DSH 键鼠授权。') }
-  const win = await app.getWindow(String(target.hwnd))
-  check(await win.click(point, { relative: true, ...input }))
-  await new Promise((resolve) => setTimeout(resolve, 220))
-  if (params.clear) {
-    check(await win.pressKey('a', ['ctrl'], input))
-    await new Promise((resolve) => setTimeout(resolve, 80))
-    check(await win.pressKey('backspace', [], input))
-    await new Promise((resolve) => setTimeout(resolve, 120))
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  // DSH pauses synthetic input briefly after recent keyboard activity (including
+  // the click on Computer Use's own consent dialog) and while another desktop
+  // action is in flight. Such a request was not performed, so wait and resend.
+  const send = async (action) => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        check(await action())
+        return
+      } catch (e) {
+        const busy = /USER_ACTIVE|Recent user input|DESKTOP_QUEUE_TIMEOUT|desktop queue was busy/i.test(String(e?.message || e))
+        if (!busy || attempt >= 9) throw e
+        await sleep(1200)
+      }
+    }
   }
-  if (text) check(await win.typeText(text))
+  const win = await app.getWindow(String(target.hwnd))
+  // DSH only admits relative coordinates after a fresh observation of this
+  // window. Read a small snapshot for its id; the tree is not sent anywhere.
+  await win.getAccessibilityTree({ maxElements: 24, maxDepth: 2 })
+  await send(() => win.click(point, { relative: true, ...input }))
+  await sleep(220)
+  if (params.clear) {
+    await send(() => win.pressKey('a', ['ctrl'], input))
+    await sleep(80)
+    await send(() => win.pressKey('backspace', [], input))
+    await sleep(120)
+  }
+  if (text) await send(() => win.typeText(text))
   return { ok: true }
 }
 

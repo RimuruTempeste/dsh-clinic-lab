@@ -391,7 +391,8 @@ app
           }],
         })
       }
-      return vision.parse(raw, shot)
+      const seen = vision.parse(raw, shot)
+      return seen
     }
     const routes = {
       async info() {
