@@ -277,3 +277,39 @@ test('更换应用授权超时后旧窗口不能继续写入，草稿可独立�
   assert.equal((await targets.inspect()).source, 'none')
   await assert.rejects(targets.batch({ token: old.token, visit: old.id, fields: { chief: '测试' } }), /目标/)
 })
+
+test('选择窗口时附带按顺序对齐的缩略图，捕获失败不阻塞选择', async () => {
+  const asked = []
+  let fail = false
+  const targets = createTargets({
+    release() {}, notify() {}, openSimulator: () => assert.fail('不能使用内置 DOM'),
+    async capture(windows) {
+      asked.push(windows.map((w) => w.windowId))
+      if (fail) throw Error('capture failed')
+      return [{ image: 'data:image/jpeg;base64,AAA', icon: '' }, null]
+    },
+    async remote({ op }) {
+      if (op === 'apps') return [{ name: '浏览器', id: 'app' }]
+      if (op === 'windows')
+        return [
+          { windowId: '101', title: '病历甲', systemInput: true },
+          { windowId: '202', title: '病历乙', systemInput: true },
+        ]
+      assert.fail('尚未绑定，不应读写病历')
+    },
+  })
+  await targets.select({ action: 'apps' })
+  assert.deepEqual(await targets.select({ action: 'windows', index: 0 }), {
+    titles: ['病历甲', '病历乙'],
+    systemInput: true,
+    thumbs: [{ image: 'data:image/jpeg;base64,AAA', icon: '' }, null],
+  })
+  assert.deepEqual(asked, [['101', '202']])
+  fail = true
+  assert.deepEqual(await targets.select({ action: 'windows', index: 0 }), {
+    titles: ['病历甲', '病历乙'],
+    systemInput: true,
+    thumbs: [null, null],
+  })
+  await targets.select({ action: 'detach' })
+})

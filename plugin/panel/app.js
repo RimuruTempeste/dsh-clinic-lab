@@ -10,6 +10,8 @@ const icon = {
   close: 'M5 5l14 14 M19 5 5 19',
   fold: 'M4 12h16',
   stop: 'M6 6h12v12H6z',
+  screen: 'M4 5h16v11H4z M9 20h6 M12 16v4',
+  check: 'M5 12l4.5 4.5L19 7',
 }
 function decorate(el, key, text) {
   if (text !== undefined) el.textContent = text
@@ -810,33 +812,104 @@ async function selectTarget(action, index, system = false) {
         await call('cancelSelection')
         throw Error('没有可见的目标，请先打开并显示病历。')
       }
-      const pick = selector([['', apps ? '请选择应用' : '请选择窗口'],
-        ...titles.map((s, i) => [String(i), s])], '')
-      pick.setAttribute('aria-label', apps ? '目标应用' : '病历窗口')
-      const detail = [pick, make('p', apps ? '请选择已打开模拟病历的浏览器或客户端。只授权目标应用。' :
-        '将只读识别当前可见病历。请先核对门诊号，保持要填写的输入框可见。', 'sub')]
+      let pick, grid, selected = -1
+      const cards = []
+      if (apps) {
+        pick = selector([['', '请选择应用'], ...titles.map((s, i) => [String(i), s])], '')
+        pick.setAttribute('aria-label', '目标应用')
+      } else {
+        // A preview card per window, like Win+Tab. Titles stay in the DOM as
+        // text and every action is still addressed by list index.
+        grid = make('div', undefined, 'window-grid')
+        grid.setAttribute('role', 'radiogroup')
+        grid.setAttribute('aria-label', '病历窗口')
+        const thumbs = Array.isArray(result.thumbs) ? result.thumbs : []
+        titles.forEach((title, i) => {
+          const preview = thumbs[i] || {}
+          const card = make('button', undefined, 'window-card')
+          card.type = 'button'
+          card.dataset.index = String(i)
+          card.setAttribute('role', 'radio')
+          card.setAttribute('aria-checked', 'false')
+          card.title = title
+          const shot = make('span', undefined, 'window-shot')
+          const blank = make('span', undefined, 'window-blank')
+          const glyph = make('span', undefined, 'window-glyph')
+          decorate(glyph, 'screen')
+          blank.append(glyph, make('span', '暂无预览', 'window-blank-text'))
+          shot.append(blank)
+          if (typeof preview.image === 'string' && preview.image.startsWith('data:image/')) {
+            const photo = make('img', undefined, 'window-photo')
+            photo.alt = ''
+            photo.draggable = false
+            photo.onerror = () => photo.remove()
+            photo.src = preview.image
+            shot.append(photo)
+          }
+          const badge = make('span', undefined, 'window-check')
+          decorate(badge, 'check')
+          shot.append(badge)
+          const caption = make('span', undefined, 'window-caption')
+          if (typeof preview.icon === 'string' && preview.icon.startsWith('data:image/')) {
+            const appIcon = make('img', undefined, 'window-appicon')
+            appIcon.alt = ''
+            appIcon.draggable = false
+            appIcon.onerror = () => appIcon.remove()
+            appIcon.src = preview.icon
+            caption.append(appIcon)
+          }
+          caption.append(make('span', title, 'window-title'))
+          card.append(shot, caption)
+          card.onclick = () => choose(Number(card.dataset.index), false)
+          card.onkeydown = (event) => {
+            const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+            if (!step || event.altKey || event.ctrlKey || event.metaKey) return
+            event.preventDefault()
+            choose(Math.max(0, Math.min(cards.length - 1, i + step)), true)
+          }
+          cards.push(card)
+          grid.append(card)
+        })
+      }
+      const detail = []
+      if (apps) detail.push(pick)
+      else detail.push(make('p', '共 ' + titles.length + ' 个可见窗口 · 点选卡片，或按 Tab 后用方向键切换。', 'sub'), grid)
+      detail.push(make('p', apps ? '请选择已打开模拟病历的浏览器或客户端。只授权目标应用。' :
+        '将只读识别当前可见病历。请先核对门诊号，保持要填写的输入框可见。', 'sub'))
       const systemInput = make('input')
       systemInput.type = 'checkbox'
       if (!apps && result.systemInput) {
-        const native = () => titles[Number(pick.value)] === '门诊病历 - Windows 客户端' && pick.value !== ''
-        const syncMode = () => { systemInput.checked = native() }
-        pick.addEventListener('change', syncMode)
         const option = make('label', ' 使用系统鼠标点击（可选，需 DSH 授权）', 'check')
-        if (titles.length === 1 && titles[0] === '门诊病历 - Windows 客户端') systemInput.checked = true
         option.prepend(systemInput)
         detail.push(option)
       } else if (!apps) {
         detail.push(make('p', '已选用 DSH 窗口点击。无需开启系统鼠标，填写前会核对输入焦点。', 'sub'))
       }
       const next = button(apps ? '查看窗口' : '识别病历', () =>
-        selectTarget(apps ? 'windows' : 'bind', Number(pick.value), systemInput.checked), 'primary')
-      if (!apps && titles.length === 1) pick.value = '0'
-      if (apps && titles.includes('门诊病历') && titles.filter(t => t === '门诊病历-焦点版').length === 1) {
-        pick.value = String(titles.indexOf('门诊病历-焦点版'))
-        detail.push(make('p', '检测到两个客户端。已预选能报告输入焦点的版本，请核对应用名。', 'sub'))
+        selectTarget(apps ? 'windows' : 'bind', apps ? Number(pick.value) : selected, systemInput.checked), 'primary')
+      const syncMode = () => {
+        if (!apps && result.systemInput) systemInput.checked = titles[selected] === '门诊病历 - Windows 客户端'
       }
-      next.disabled = pick.value === ''
-      pick.onchange = () => { next.disabled = pick.value === '' }
+      const updateNext = () => { next.disabled = apps ? pick.value === '' : selected < 0 }
+      function choose(index, focus) {
+        selected = index
+        for (const card of cards) {
+          const on = Number(card.dataset.index) === index
+          card.classList.toggle('picked', on)
+          card.setAttribute('aria-checked', String(on))
+          if (on && focus) card.focus()
+        }
+        syncMode()
+        updateNext()
+      }
+      if (apps) {
+        pick.onchange = updateNext
+        if (titles.includes('门诊病历') && titles.filter(t => t === '门诊病历-焦点版').length === 1) {
+          pick.value = String(titles.indexOf('门诊病历-焦点版'))
+          detail.push(make('p', '检测到两个客户端。已预选能报告输入焦点的版本，请核对应用名。', 'sub'))
+        }
+      } else if (titles.length === 1) choose(0, false)
+      updateNext()
       modal(apps ? '选择应用' : '选择病历窗口', detail, [
         button('取消', close, 'outline'), next,
       ])

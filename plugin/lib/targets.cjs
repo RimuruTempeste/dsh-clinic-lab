@@ -2,7 +2,7 @@
 const { createDriver } = require('./controls.cjs')
 
 // Only this main-process object retains DSH identifiers. The panel sends list indices.
-function createTargets({ remote, release, notify, openSimulator }) {
+function createTargets({ remote, release, notify, openSimulator, capture }) {
   let active, apps = [], windows = [], appId, appName, serial = 0, pending = false
   const offline = () => ({ source: 'none', token: serial, id: '', fields: {}, blocked: true, undo: false })
   const inspect = async (refresh = false) => {
@@ -66,7 +66,17 @@ function createTargets({ remote, release, notify, openSimulator }) {
         appId = app.id
         appName = app.name
         windows = await remote({ op: 'windows', target: { appId } })
-        return { titles: windows.map((w) => w.title), systemInput: windows[0]?.systemInput === true }
+        const listed = { titles: windows.map((w) => w.title), systemInput: windows[0]?.systemInput === true }
+        if (typeof capture === 'function') {
+          // Previews are optional: a capture failure must never block choosing a window.
+          try {
+            const previews = await capture(windows)
+            listed.thumbs = windows.map((_, i) => previews?.[i] || null)
+          } catch {
+            listed.thumbs = windows.map(() => null)
+          }
+        }
+        return listed
       }
       let next
       if (command.action === 'simulator') {

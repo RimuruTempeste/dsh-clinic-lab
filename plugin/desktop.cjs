@@ -4,6 +4,7 @@ const {
   dialog,
   BrowserWindow,
   ipcMain,
+  desktopCapturer,
   Menu,
   session,
   utilityProcess,
@@ -18,12 +19,14 @@ const { pathToFileURL } = require('node:url')
 const { home, runtime } = require('../runtime/paths.cjs')
 const { labels } = require('./lib/controls.cjs')
 const { createTargets } = require('./lib/targets.cjs')
+const { createThumbnails } = require('./lib/thumbnails.cjs')
 const isolated = require('./lib/isolated.cjs')
 const { runProgram } = require('./lib/cua.cjs')
 const refs = require('./lib/references.cjs'),
   speech = require('./lib/speech.cjs')
 const { requestOf } = require('./lib/requests.cjs')
 const preferences = require('./lib/settings.cjs').create({ home, safeStorage })
+const thumbnails = createThumbnails({ desktopCapturer })
 const providers = require('./lib/providers.cjs')
 const proofread = require('./lib/proofread.cjs')
 const qwenProvider = require('./lib/qwen-provider.cjs')
@@ -300,7 +303,7 @@ app
       }
     }
     targets = createTargets({
-      openSimulator, remote, release,
+      openSimulator, remote, release, capture: (windows) => thumbnails.capture(windows),
       notify: (info) => { if (!panel.isDestroyed()) panel.webContents.send('progress', info) },
     })
     resetCluster()
