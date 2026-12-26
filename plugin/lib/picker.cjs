@@ -1,9 +1,12 @@
 'use strict'
+// Window picker: one flat list of visible windows (screenshot + title), no
+// application step and no required visit number. The built-in simulator keeps
+// its DOM driver so the offline practice flow still works.
 const { createDriver } = require('./controls.cjs')
+const { createVisualDriver } = require('./visual-driver.cjs')
 
-// Only this main-process object retains DSH identifiers. The panel sends list indices.
-function createTargets({ remote, release, notify, openSimulator, capture }) {
-  let active, apps = [], windows = [], appId, appName, serial = 0, pending = false
+function createPicker({ remote, release, notify, openSimulator, listWindows, capture, look, ownPids = [], logger = console, wait }) {
+  let active, windows = [], serial = 0, pending = false
   const offline = () => ({ source: 'none', token: serial, id: '', fields: {}, blocked: true, undo: false })
   const inspect = async (refresh = false) => {
     const current = active
@@ -11,7 +14,7 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
     if (current.external && !refresh) return current.cache
     let snapshot
     try {
-      snapshot = await current.driver.inspect(current.visit)
+      snapshot = await current.driver.inspect()
     } catch (err) {
       if (active !== current) return offline()
       throw err
@@ -22,7 +25,7 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
       token: current.token,
       source: current.external ? 'cua' : 'dom',
       title: current.title,
-      name: snapshot.name || current.appName || 'DSH 病历',
+      name: snapshot.name || (current.external ? '' : '内置模拟病历'),
     }
   }
   function stop() {
@@ -46,37 +49,32 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
     try {
       if (command.action === 'detach') return await disconnect()
       if (command.action === 'refresh') {
-        if (!active?.external) throw Error('请先连接外部病历。')
+        if (!active?.external) throw Error('请先选择外部窗口。')
         return await inspect(true)
       }
-      if (command.action === 'apps') {
-        release()
-        apps = []
+      if (command.action === 'list') {
         windows = []
-        apps = await remote({ op: 'apps' })
-        return apps.map((a) => a.name)
-      }
-      if (command.action === 'windows') {
-        const app = apps[command.index]
-        if (!Number.isInteger(command.index) || !app) throw Error('请先选择应用。')
-        windows = []
-        // Committing to a different connection invalidates the previous write token,
-        // even if DSH times out before the new window list is returned.
-        if (active?.external) await disconnect(true)
-        appId = app.id
-        appName = app.name
-        windows = await remote({ op: 'windows', target: { appId } })
-        const listed = { titles: windows.map((w) => w.title), systemInput: windows[0]?.systemInput === true }
+        const rows = await listWindows()
+        const own = new Set(ownPids.map(Number))
+        windows = (rows || []).filter((w) =>
+          w && w.hwnd && w.title && !own.has(Number(w.pid)) && !/^门诊听记/.test(w.title))
+        if (!windows.length) throw Error('没有可见的窗口，请先打开并显示病历窗口。')
+        let thumbs = windows.map(() => null)
         if (typeof capture === 'function') {
           // Previews are optional: a capture failure must never block choosing a window.
           try {
-            const previews = await capture(windows)
-            listed.thumbs = windows.map((_, i) => previews?.[i] || null)
-          } catch {
-            listed.thumbs = windows.map(() => null)
+            const previews = await capture(windows.map((w) => ({ windowId: String(w.hwnd), title: w.title })))
+            thumbs = windows.map((_, i) => previews?.[i] || null)
+          } catch (err) {
+            logger?.warn?.('window thumbnails unavailable:', err?.message || err)
           }
         }
-        return listed
+        return {
+          titles: windows.map((w) => w.title),
+          ids: windows.map((w) => String(w.hwnd)),
+          current: active?.external ? String(active.target.hwnd) : '',
+          thumbs,
+        }
       }
       let next
       if (command.action === 'simulator') {
@@ -86,23 +84,23 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
       } else if (command.action === 'bind') {
         const w = windows[command.index]
         if (!Number.isInteger(command.index) || !w) throw Error('请先选择病历窗口。')
-        const target = { appId, windowId: w.windowId, title: w.title, system: command.system === true && w.systemInput === true }
-        const driver = createDriver(null, (op, args) => {
-          const { visit, key, before, after, activate, focusId } = args
-          return remote({ op, target, visit, key, before, after, activate, focusId })
-        }, notify)
-        next = { external: true, appName, title: w.title, driver }
+        const target = { exe: w.exe || '', appName: w.app || '', hwnd: String(w.hwnd), title: w.title }
+        next = {
+          external: true, appName: w.app || '', title: w.title, target,
+          driver: createVisualDriver({ target, remote, look, notify, wait }),
+        }
       } else throw Error('未知的病历操作。')
       const snapshot = await next.driver.inspect()
       await disconnect(next.external)
-      apps = []
       windows = []
       if (next.web?.isDestroyed()) throw Error('模拟窗口已关闭。')
-      next.visit = next.external ? snapshot.id : undefined
       next.token = ++serial
       next.cache = {
-        ...snapshot, token: serial, source: next.external ? 'cua' : 'dom',
-        title: next.title, name: snapshot.name || next.appName || 'DSH 病历',
+        ...snapshot,
+        token: serial,
+        source: next.external ? 'cua' : 'dom',
+        title: next.title,
+        name: snapshot.name || (next.external ? '' : '内置模拟病历'),
       }
       active = next
       return next.cache
@@ -117,8 +115,8 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
     select, inspect, stop,
     cancelSelection() {
       if (pending) return
-      release()
-      apps = []
+      // A cancelled picker must not drop an already chosen window's connection.
+      if (!active?.external) release()
       windows = []
     },
     closed(web) {
@@ -138,7 +136,7 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
     },
     async batch(q) {
       const current = active
-      if (pending || !current || q.token !== current.token || q.visit !== current.cache.id)
+      if (pending || !current || q.token !== current.token || (!current.external && q.visit !== current.cache.id))
         throw Error('目标已变化，请重新核对。')
       pending = true
       let keepConnection = false
@@ -149,16 +147,24 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
           for (const key of result.written) current.cache.fields[key] = q.undo ? '' : q.fields[key]
           current.cache.undo = result.undo
         } else if (current.external && active === current) {
-          try {
-            await inspect(true)
-          } catch {
-            current.cache.blocked = true
-            result.error ||= '无法再次核对窗口，请检查已填写内容并重新选择病历。'
+          if (result.snapshot) {
+            current.cache = {
+              ...result.snapshot, token: current.token, source: 'cua',
+              title: current.title, name: result.snapshot.name || '',
+            }
+          } else {
+            try {
+              await inspect(true)
+            } catch {
+              current.cache.blocked = true
+              result.error ||= '无法再次核对窗口，请核对已填写内容并重新选择窗口。'
+            }
           }
         }
         // Only reuse a live session after a successful readback on the same binding.
         keepConnection = active === current && !result.error && !current.cache.blocked
-        return result
+        const { snapshot, ...out } = result
+        return out
       } finally {
         pending = false
         if (current.external && !keepConnection) release()
@@ -166,4 +172,4 @@ function createTargets({ remote, release, notify, openSimulator, capture }) {
     },
   }
 }
-module.exports = { createTargets }
+module.exports = { createPicker }

@@ -165,10 +165,16 @@ function chosen() {
 }
 function update() {
   if (!info) return
-  locked = !!state.id && state.id !== bound.id
-  $('pid').textContent = bound.id ? bound.name + '  ·  ' + bound.id : '独立草稿'
+  locked = state.source === 'dom' && !!state.id && state.id !== bound.id
+  const scene = [state.name, state.id].filter(Boolean).join('  ·  ')
+  $('pid').textContent =
+    state.source === 'none'
+      ? '独立草稿'
+      : state.source === 'dom'
+        ? bound.id ? bound.name + '  ·  ' + bound.id : '内置模拟病历'
+        : scene || state.title || '已选窗口'
   $('pid').title = state.title || '尚未连接病历'
-  $('target').textContent = state.id ? '更换病历' : '选择病历'
+  $('target').textContent = state.source === 'none' ? '选择窗口' : '更换窗口'
   $('target').disabled = busy || working()
   $('previewLabel').hidden = state.source !== 'dom'
   $('refresh').hidden = state.source !== 'cua'
@@ -201,8 +207,8 @@ function update() {
   const sel = Object.keys(chosen()).length
   $('fill').classList.toggle('stop', busy)
   $('fill').textContent = busy ? '停止填写  ·  Esc' : sel ? '确认填写  ' + sel + ' 项' : '确认填写'
-  if (!busy && !state.id) $('fill').textContent = '选择病历后填写'
-  $('fill').disabled = !busy && (working() || (state.id && (!sel || locked || state.blocked || !$('script').hidden)))
+  if (!busy && state.source === 'none') $('fill').textContent = '选择窗口后填写'
+  $('fill').disabled = !busy && (working() || (state.source !== 'none' && (!sel || locked || state.blocked || !$('script').hidden)))
   $('undo').disabled = !state.undo || locked || state.blocked || busy || working()
   const total = Object.values(controls).filter((v) => v.box.value.trim()).length
   const pending = [...tentative].filter((k) => controls[k].box.value.trim()).length
@@ -290,7 +296,7 @@ $('ghost').onchange = () => {
 async function observe() {
   const next = await call('inspect')
   if (JSON.stringify(next) === JSON.stringify(state)) return
-  if (next.id !== state.id) {
+  if (next.source === 'dom' && next.id !== state.id) {
     encounterEpoch++
     clearReview()
     clearCorrections()
@@ -299,8 +305,8 @@ async function observe() {
   if (next.token !== bound.token) {
     bound = next
     $('ghost').checked = false
-    if (!next.id) status('病历已断开，草稿和录音保留在助手中。')
-  } else if (next.id !== bound.id && active) await stopRecording()
+    if (next.source === 'none') status('病历已断开，草稿和录音保留在助手中。')
+  } else if (next.source === 'dom' && next.id !== bound.id && active) await stopRecording()
   changed()
 }
 async function summarize(keepCorrections = false) {
@@ -787,110 +793,91 @@ function evidence(key) {
   ])
 }
 // Navigation never clears a recording or a draft. The main process owns the actual target.
-async function selectTarget(action, index, system = false) {
+async function selectTarget(action, index = -1) {
   if (selecting || busy) return
   selecting = true
   $('modal').onclose = null
   update()
   close()
-  status('正在连接病历…')
+  status(action === 'list' ? '正在查看可见窗口…' : '正在连接病历…')
   try {
     let result
     try {
-      result = await call('target', { action, index, system })
+      result = await call('target', { action, index })
     } catch (err) {
-      if (action === 'windows' || action === 'bind') {
+      if (action === 'bind') {
         await observe()
-        if (/timed out|超时/i.test(err.message)) throw Error('连接超时，请重新选择应用并及时确认 DSH 授权。')
+        if (/timed out|超时/i.test(err.message)) throw Error('等待确认或识别超时，请保持窗口可见后重试。')
       }
       throw err
     }
-    if (action === 'apps' || action === 'windows') {
-      const apps = action === 'apps'
-      const titles = apps ? result : result.titles
+    if (action === 'list') {
+      const titles = Array.isArray(result.titles) ? result.titles : []
       if (!titles.length) {
         await call('cancelSelection')
-        throw Error('没有可见的目标，请先打开并显示病历。')
+        throw Error('没有可见的窗口，请先打开并显示病历窗口。')
       }
-      let pick, grid, selected = -1
+      // One screenshot card per visible window, like Win+Tab. Titles stay in
+      // the DOM as text and every action is addressed by list index.
+      const thumbs = Array.isArray(result.thumbs) ? result.thumbs : []
+      let selected = -1
       const cards = []
-      if (apps) {
-        pick = selector([['', '请选择应用'], ...titles.map((s, i) => [String(i), s])], '')
-        pick.setAttribute('aria-label', '目标应用')
-      } else {
-        // A preview card per window, like Win+Tab. Titles stay in the DOM as
-        // text and every action is still addressed by list index.
-        grid = make('div', undefined, 'window-grid')
-        grid.setAttribute('role', 'radiogroup')
-        grid.setAttribute('aria-label', '病历窗口')
-        const thumbs = Array.isArray(result.thumbs) ? result.thumbs : []
-        titles.forEach((title, i) => {
-          const preview = thumbs[i] || {}
-          const card = make('button', undefined, 'window-card')
-          card.type = 'button'
-          card.dataset.index = String(i)
-          card.setAttribute('role', 'radio')
-          card.setAttribute('aria-checked', 'false')
-          card.title = title
-          const shot = make('span', undefined, 'window-shot')
-          const blank = make('span', undefined, 'window-blank')
-          const glyph = make('span', undefined, 'window-glyph')
-          decorate(glyph, 'screen')
-          blank.append(glyph, make('span', '暂无预览', 'window-blank-text'))
-          shot.append(blank)
-          if (typeof preview.image === 'string' && preview.image.startsWith('data:image/')) {
-            const photo = make('img', undefined, 'window-photo')
-            photo.alt = ''
-            photo.draggable = false
-            photo.onerror = () => photo.remove()
-            photo.src = preview.image
-            shot.append(photo)
-          }
-          const badge = make('span', undefined, 'window-check')
-          decorate(badge, 'check')
-          shot.append(badge)
-          const caption = make('span', undefined, 'window-caption')
-          if (typeof preview.icon === 'string' && preview.icon.startsWith('data:image/')) {
-            const appIcon = make('img', undefined, 'window-appicon')
-            appIcon.alt = ''
-            appIcon.draggable = false
-            appIcon.onerror = () => appIcon.remove()
-            appIcon.src = preview.icon
-            caption.append(appIcon)
-          }
-          caption.append(make('span', title, 'window-title'))
-          card.append(shot, caption)
-          card.onclick = () => choose(Number(card.dataset.index), false)
-          card.onkeydown = (event) => {
-            const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
-            if (!step || event.altKey || event.ctrlKey || event.metaKey) return
-            event.preventDefault()
-            choose(Math.max(0, Math.min(cards.length - 1, i + step)), true)
-          }
-          cards.push(card)
-          grid.append(card)
-        })
-      }
-      const detail = []
-      if (apps) detail.push(pick)
-      else detail.push(make('p', '共 ' + titles.length + ' 个可见窗口 · 点选卡片，或按 Tab 后用方向键切换。', 'sub'), grid)
-      detail.push(make('p', apps ? '请选择已打开模拟病历的浏览器或客户端。只授权目标应用。' :
-        '将只读识别当前可见病历。请先核对门诊号，保持要填写的输入框可见。', 'sub'))
-      const systemInput = make('input')
-      systemInput.type = 'checkbox'
-      if (!apps && result.systemInput) {
-        const option = make('label', ' 使用系统鼠标点击（可选，需 DSH 授权）', 'check')
-        option.prepend(systemInput)
-        detail.push(option)
-      } else if (!apps) {
-        detail.push(make('p', '已选用 DSH 窗口点击。无需开启系统鼠标，填写前会核对输入焦点。', 'sub'))
-      }
-      const next = button(apps ? '查看窗口' : '识别病历', () =>
-        selectTarget(apps ? 'windows' : 'bind', apps ? Number(pick.value) : selected, systemInput.checked), 'primary')
-      const syncMode = () => {
-        if (!apps && result.systemInput) systemInput.checked = titles[selected] === '门诊病历 - Windows 客户端'
-      }
-      const updateNext = () => { next.disabled = apps ? pick.value === '' : selected < 0 }
+      const grid = make('div', undefined, 'window-grid')
+      grid.setAttribute('role', 'radiogroup')
+      grid.setAttribute('aria-label', '病历窗口')
+      titles.forEach((title, i) => {
+        const preview = thumbs[i] || {}
+        const card = make('button', undefined, 'window-card')
+        card.type = 'button'
+        card.dataset.index = String(i)
+        card.setAttribute('role', 'radio')
+        card.setAttribute('aria-checked', 'false')
+        card.title = title
+        const shot = make('span', undefined, 'window-shot')
+        const blank = make('span', undefined, 'window-blank')
+        const glyph = make('span', undefined, 'window-glyph')
+        decorate(glyph, 'screen')
+        blank.append(glyph, make('span', '暂无预览', 'window-blank-text'))
+        shot.append(blank)
+        if (typeof preview.image === 'string' && preview.image.startsWith('data:image/')) {
+          const photo = make('img', undefined, 'window-photo')
+          photo.alt = ''
+          photo.draggable = false
+          photo.onerror = () => photo.remove()
+          photo.src = preview.image
+          shot.append(photo)
+        }
+        const badge = make('span', undefined, 'window-check')
+        decorate(badge, 'check')
+        shot.append(badge)
+        const caption = make('span', undefined, 'window-caption')
+        if (typeof preview.icon === 'string' && preview.icon.startsWith('data:image/')) {
+          const appIcon = make('img', undefined, 'window-appicon')
+          appIcon.alt = ''
+          appIcon.draggable = false
+          appIcon.onerror = () => appIcon.remove()
+          appIcon.src = preview.icon
+          caption.append(appIcon)
+        }
+        caption.append(make('span', title, 'window-title'))
+        card.append(shot, caption)
+        card.onclick = () => choose(Number(card.dataset.index), false)
+        card.onkeydown = (event) => {
+          const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key]
+          if (!step || event.altKey || event.ctrlKey || event.metaKey) return
+          event.preventDefault()
+          choose(Math.max(0, Math.min(cards.length - 1, i + step)), true)
+        }
+        cards.push(card)
+        grid.append(card)
+      })
+      const detail = [
+        make('p', '共 ' + titles.length + ' 个可见窗口 · 点选卡片，或按 Tab 后用方向键切换。', 'sub'),
+        grid,
+        make('p', '只读所选窗口的当前画面来定位输入栏，不要求病历上有门诊号。填写前会再核对一次。', 'sub'),
+      ]
+      const next = button('识别病历', () => selectTarget('bind', selected), 'primary')
+      const updateNext = () => { next.disabled = selected < 0 }
       function choose(index, focus) {
         selected = index
         for (const card of cards) {
@@ -899,26 +886,23 @@ async function selectTarget(action, index, system = false) {
           card.setAttribute('aria-checked', String(on))
           if (on && focus) card.focus()
         }
-        syncMode()
         updateNext()
       }
-      if (apps) {
-        pick.onchange = updateNext
-        if (titles.includes('门诊病历') && titles.filter(t => t === '门诊病历-焦点版').length === 1) {
-          pick.value = String(titles.indexOf('门诊病历-焦点版'))
-          detail.push(make('p', '检测到两个客户端。已预选能报告输入焦点的版本，请核对应用名。', 'sub'))
-        }
-      } else if (titles.length === 1) choose(0, false)
+      const current = Array.isArray(result.ids) ? result.ids.indexOf(result.current) : -1
+      if (current >= 0) choose(current, false)
+      else if (titles.length === 1) choose(0, false)
       updateNext()
-      modal(apps ? '选择应用' : '选择病历窗口', detail, [
-        button('取消', close, 'outline'), next,
-      ])
+      const actions = [button('取消', close, 'outline')]
+      actions.push(button('内置模拟病历', () => selectTarget('simulator'), 'outline'))
+      if (state.source !== 'none') actions.push(button('断开窗口', () => selectTarget('detach'), 'link'))
+      actions.push(next)
+      modal('选择病历窗口', detail, actions)
       $('modal').onclose = () => {
         if ($('modal').open) return
         $('modal').onclose = null
         if (!selecting) guard(() => call('cancelSelection'))
       }
-      status('等待选择目标。')
+      status('等待选择窗口。')
       return
     }
     state = bound = result
@@ -926,26 +910,18 @@ async function selectTarget(action, index, system = false) {
     changed()
     const values = Object.values(state.fields)
     const free = values.filter((v) => v === '').length
-    status(state.id ? '已识别 ' + values.length + ' 栏，空白 ' + free + ' 栏 · 请核对 ' + state.id : '已断开，继续编辑独立草稿。')
+    status(
+      state.source === 'none'
+        ? '已断开，继续编辑独立草稿。'
+        : '已识别 ' + values.length + ' 栏' + (state.name ? ' · ' + state.name : '') + ' · 请核对后填写',
+    )
   } finally {
     selecting = false
     update()
   }
 }
 function chooseTarget() {
-  const detail = [
-    make('p', '仅使用模拟资料。更换目标保留当前草稿，清除上个窗口的撤销记录。不同患者请先点“新接诊”。', 'sub'),
-  ]
-  if (state.id) detail.unshift(make('p', '当前目标 · ' + state.name + ' · ' + state.title + ' · ' + state.id, 'meta'))
-  const external = button('DSH Computer Use · 网页或客户端', () => selectTarget('apps'), 'primary')
-  external.id = 'external'
-  const simulator = button('打开内置模拟病历', () => selectTarget('simulator'), 'outline')
-  simulator.id = 'simulator'
-  detail.push(external, make('p', '识别输入框标签并用键鼠填写。需要本机 DSH 服务，工具日志可能记录模拟文本。', 'sub'), simulator,
-    make('p', '离线练习，可预览。关闭模拟病历后助手继续运行。', 'sub'))
-  const actions = [button('取消', close, 'outline')]
-  if (state.id) actions.push(button('断开病历', () => selectTarget('detach')))
-  modal('选择病历', detail, actions)
+  return selectTarget('list')
 }
 bind('target', chooseTarget)
 bind('refresh', () => selectTarget('refresh'))
@@ -1584,10 +1560,10 @@ function showHelp() {
         [
           helpSteps([
             '从 DSH 左侧栏点击“门诊听记”，或在标准会话输入 /clinic。再次点击会唤起已经打开的窗口。',
-            '助手可独立工作。点击“选择病历”，打开内置模拟表，或通过 DSH 选择浏览器、客户端和具体窗口。切换患者前请先点“新接诊”。',
+            '助手可独立工作。点击“选择窗口”，直接点选有画面预览的窗口卡片；不要求病历上有门诊号。需要离线练习时可点“内置模拟病历”。切换患者前请先点“新接诊”。',
             '点击“载入示例”体验文字流程，也可以点击“开始录音”或“导入录音”。首次使用麦克风时允许系统权限。',
             '在“问诊原文”中核对转写、修改明显错误；草稿里的黄色候选可点“核对原话”确认属于患者后勾选。在“病历草稿”中查看六栏内容、核对提醒和每一栏的原话依据。',
-            '内置模拟表可以勾选“病历上预览”，绿色文字只是临时预览，不会写入病历；外部窗口只在助手中核对，请确保模拟门诊号和输入栏清晰可见。',
+            '内置模拟表可以勾选“病历上预览”，绿色文字只是临时预览，不会写入病历；外部窗口按当前画面识别输入栏，请保持要填写的内容清晰可见。',
             '确认后点击“确认填写”。助手逐栏写入并回读成功数量；按 Esc 可中止后续动作，已经写入的内容需要单独撤销。',
           ]),
           make(
@@ -2488,7 +2464,7 @@ bind('quit', () =>
 async function execute(request) {
   busy = true
   update()
-  status('开始核对 ' + request.visit)
+  status(request.undo ? '正在撤销上次填写…' : '正在查看窗口并填写…')
   try {
     const result = await call('batch', request)
     await observe()
@@ -2510,20 +2486,18 @@ async function execute(request) {
 bind('fill', async () => {
   if (busy) return call('stop')
   await observe()
-  if (!state.id) return chooseTarget()
+  if (state.source === 'none') return chooseTarget()
   if ($('fill').disabled) return
   const fields = chosen(),
-    visit = bound.id, targetToken = bound.token,
+    visit = state.id, targetToken = state.token,
     token = revision
-  const body = [
-    make('p', bound.name + ' · ' + visit + ' · ' + state.title, 'meta'),
-  ]
+  const scene = [state.title, state.name, visit].filter(Boolean).join(' · ') || '已选窗口'
+  const body = [make('p', scene, 'meta')]
   for (const [k, v] of Object.entries(fields)) body.push(make('b', info.labels[k]), make('p', v))
   if (state.source === 'cua') {
-    const method = state.clickMode === 'system' ? '系统鼠标点击' : '窗口点击'
-    body.push(make('p', 'DSH · ' + method + '。将激活所选应用并逐栏输入，仅在提示时点击指定病历栏，其余时间请勿操作键鼠，按 Esc 停止。仅限模拟资料，工具日志可能记录文本。', 'advice'))
+    body.push(make('p', 'DSH · 视觉识别与键鼠填写。将激活所选窗口，查看画面后逐栏点击输入；请勿操作键鼠，按 Esc 停止。仅限模拟资料，工具日志可能记录文本。', 'advice'))
   }
-  if (draftVisit && draftVisit !== visit) body.unshift(make('p', '注意：此草稿曾关联 ' + draftVisit + '，当前为 ' + visit + '。请确认是同一份模拟记录，否则返回并开始新接诊。', 'advice'))
+  if (state.source === 'dom' && draftVisit && draftVisit !== visit) body.unshift(make('p', '注意：此草稿曾关联 ' + draftVisit + '，当前为 ' + visit + '。请确认是同一份模拟记录，否则返回并开始新接诊。', 'advice'))
   if (draft?.warnings.length) body.push(make('p', draft.warnings.join('\n'), 'advice'))
   body.push(make('p', '只填写空栏，不提交或签名。填写过程中按 Esc 可停止。', 'sub'))
   modal('核对后填写 ' + Object.keys(fields).length + ' 项', body, [
@@ -2549,7 +2523,7 @@ bind('fill', async () => {
 })
 bind('undo', () =>
   confirmAction('撤销上次填写？', '仅撤销本次患者最近一次由助手写入、且之后未修改的字段。', '撤销填写', () =>
-    execute({ visit: bound.id, token: bound.token, undo: true }),
+      execute({ visit: state.id, token: state.token, undo: true }),
   ),
 )
 document.addEventListener('keydown', (e) => {

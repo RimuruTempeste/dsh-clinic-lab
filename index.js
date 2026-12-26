@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs'
 import paths from './runtime/paths.cjs'
 import speech from './plugin/lib/speech.cjs'
 import proofread from './plugin/lib/proofread.cjs'
-import cua from './plugin/lib/cua.cjs'
+import cuaScreen from './plugin/lib/cua-screen.cjs'
 import isolatedCUA from './plugin/lib/isolated.cjs'
 
 export const name = 'clinic-lab'
@@ -169,8 +169,36 @@ export function apply(ctx) {
                 })
                 send({ id: q.id, value: model })
               } else if (q.action === 'cua') {
-                const value = await cua.viaHarness(ctx, boundAgent, q.params, signal, connection)
+                const value = await cuaScreen.viaHarness(ctx, boundAgent, q.params, signal, connection)
                 send({ id: q.id, value })
+              } else if (q.action === 'vision') {
+                if (!model || !ctx.get('llm')) throw Error('当前 DSH 会话未提供模型。')
+                const mime = q.mime === 'image/png' ? 'image/png' : q.mime === 'image/jpeg' ? 'image/jpeg' : ''
+                if (typeof q.prompt !== 'string' || !q.prompt.trim() || q.prompt.length > 6000)
+                  throw Error('窗口识别的提示内容无效。')
+                const bytes = mime ? Buffer.from(String(q.image || ''), 'base64') : Buffer.alloc(0)
+                if (!bytes.length || bytes.length > 4 * 1024 * 1024) throw Error('窗口截图无效或过大。')
+                const attachments = ctx.get('attachments')
+                if (!attachments?.saveImage) throw Error('当前 DSH 版本不支持图片识别，请改用 API 模型。')
+                const attachment = await attachments.saveImage({
+                  data: new Uint8Array(bytes), mediaType: mime,
+                  name: mime === 'image/png' ? 'clinic-window.png' : 'clinic-window.jpg',
+                })
+                let output = ''
+                for await (const chunk of ctx.get('llm').stream({
+                  ...model,
+                  signal,
+                  messages: [{
+                    role: 'user',
+                    content: [{ type: 'text', text: q.prompt }, { type: 'image', attachment }],
+                  }],
+                })) {
+                  if (chunk.type === 'text-delta') output += chunk.text
+                  if (chunk.type === 'error' || output.length > 12000)
+                    throw Error('窗口识别返回异常，请重新选择窗口。')
+                }
+                if (!output) throw Error('模型没有返回窗口识别结果，请重试。')
+                send({ id: q.id, value: output })
               } else if (q.action === 'model') {
                 if (!model || !ctx.get('llm')) throw Error('当前 DSH 会话未提供模型。')
                 if (
@@ -205,7 +233,7 @@ export function apply(ctx) {
                 error:
                   q.action === 'model'
                     ? '模型整理失败，保留本地草稿。请检查 DSH 模型与网络。'
-                    : String(err.message).slice(0, 180),
+                    : String(err.message || err).slice(0, 180),
               })
             } finally {
               pending.delete(q.id)
@@ -219,7 +247,7 @@ export function apply(ctx) {
             text: '浮窗启动失败，检查是否已有独立窗口运行，或运行 npm start 查看详情。',
           }
         }
-        return { kind: 'success', text: '门诊听记已打开。只处理模拟资料，核对门诊号并确认后才会填写。' }
+        return { kind: 'success', text: '门诊听记已打开。只处理模拟资料，核对后才会填写。' }
       } catch (e) {
         dispose()
         return { kind: 'error', text: '门诊听记启动失败，请检查运行环境。' }

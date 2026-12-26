@@ -18,15 +18,18 @@ const path = require('node:path'),
 const { pathToFileURL } = require('node:url')
 const { home, runtime } = require('../runtime/paths.cjs')
 const { labels } = require('./lib/controls.cjs')
-const { createTargets } = require('./lib/targets.cjs')
+const { createPicker } = require('./lib/picker.cjs')
 const { createThumbnails } = require('./lib/thumbnails.cjs')
+const { listWindows, createWindowCapture } = require('./lib/windows.cjs')
+const vision = require('./lib/vision.cjs')
 const isolated = require('./lib/isolated.cjs')
-const { runProgram } = require('./lib/cua.cjs')
+const { runScreen } = require('./lib/cua-screen.cjs')
 const refs = require('./lib/references.cjs'),
   speech = require('./lib/speech.cjs')
 const { requestOf } = require('./lib/requests.cjs')
 const preferences = require('./lib/settings.cjs').create({ home, safeStorage })
 const thumbnails = createThumbnails({ desktopCapturer })
+const windowCapture = createWindowCapture({ desktopCapturer })
 const providers = require('./lib/providers.cjs')
 const proofread = require('./lib/proofread.cjs')
 const qwenProvider = require('./lib/qwen-provider.cjs')
@@ -58,7 +61,7 @@ async function approve(message) {
     type: 'question',
     title: 'DSH Computer Use',
     message: '请核对授权对象与操作范围',
-    detail: message + '\n\n仅处理模拟资料。同一连接内可连续填写和撤销。断开病历、重新选择应用或退出助手后授权失效。',
+    detail: message + '\n\n仅处理模拟资料。同一连接内可连续填写和撤销。断开窗口、关闭助手或切换会话后授权失效。',
     buttons: ['取消', '本次连接允许'], cancelId: 0, defaultId: 0,
   })
   return result.response === 1
@@ -74,7 +77,7 @@ async function remote(params) {
     const yes = labels.find((l) => ['本会话允许', 'Allow for this session'].includes(l))
     return yes && await approve(message) ? yes : null
   }
-  return runProgram(params, AbortSignal.timeout(90000), () => localService ??= isolated.isolated(askAccess))
+  return runScreen(params, AbortSignal.timeout(90000), () => localService ??= isolated.isolated(askAccess))
 }
 function show() {
   for (const win of [client, panel])
@@ -302,8 +305,12 @@ app
         throw err
       }
     }
-    targets = createTargets({
-      openSimulator, remote, release, capture: (windows) => thumbnails.capture(windows),
+    targets = createPicker({
+      openSimulator, remote, release,
+      listWindows: () => listWindows(),
+      capture: (windows) => thumbnails.capture(windows),
+      look: (target) => lookAtWindow(target),
+      ownPids: [process.pid],
       notify: (info) => { if (!panel.isDestroyed()) panel.webContents.send('progress', info) },
     })
     resetCluster()
@@ -359,6 +366,33 @@ app
           reason: needsKey ? '请在语言模型设置中填写 DeepSeek API Key。' : '',
         }
       }
+    async function lookAtWindow(target) {
+      const llm = llmTarget()
+      if (!llm.ready) throw Error(llm.reason || '请先配置语言模型。可改开内置模拟病历。')
+      const shot = await windowCapture.shot(target.hwnd)
+      const prompt = vision.imagePrompt(shot.width, shot.height)
+      let raw
+      if (llm.mode === 'dsh') {
+        raw = await host('vision', {
+          prompt, image: shot.buffer.toString('base64'), mime: shot.mime,
+        })
+      } else {
+        const profile = preferences.resolveApi('llm')
+        raw = await providers.chat({
+          ...profile,
+          temperature: 0.1,
+          maxTokens: 1600,
+          messages: [{
+            role: 'user',
+            content: [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: 'data:' + shot.mime + ';base64,' + shot.buffer.toString('base64') } },
+            ],
+          }],
+        })
+      }
+      return vision.parse(raw, shot)
+    }
     const routes = {
       async info() {
         const llm = llmTarget()

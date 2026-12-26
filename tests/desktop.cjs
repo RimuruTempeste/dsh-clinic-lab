@@ -18,7 +18,7 @@ const assert = require('assert/strict')
     async function openSimulator() {
       await ui.click('#target')
       const window = app.waitForEvent('window')
-      await ui.click('#simulator')
+      await ui.getByRole('button', { name: '内置模拟病历' }).click()
       const sim = await window
       await ui.waitForFunction(() => document.getElementById('pid').textContent.includes('001'))
       return sim

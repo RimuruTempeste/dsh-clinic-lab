@@ -58,7 +58,15 @@ async function run() {
     for (let i = 0; i < 100 && !app.windows().some((w) => w.url().includes('/panel/index.html')); i++)
       await new Promise((r) => setTimeout(r, 50))
     const ui = app.windows().find((w) => w.url().includes('/panel/index.html'))
-    const sim = app.windows().find((w) => w.url().includes('/simulator/index.html'))
+    let sim = app.windows().find((w) => w.url().includes('/simulator/index.html'))
+    if (!sim) {
+      await ui.waitForSelector('#draft-chief')
+      await ui.click('#target')
+      const opened = app.waitForEvent('window')
+      await ui.getByRole('button', { name: '内置模拟病历' }).click()
+      sim = await opened
+      await sim.waitForLoadState()
+    }
     ui.setDefaultTimeout(5000)
     const click = (id) => ui.locator('#' + id).click()
     const tab = (name) => ui.locator('[data-tab="' + name + '"]').click()

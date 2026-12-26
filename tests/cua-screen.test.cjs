@@ -1,0 +1,185 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { operate, buildCode, runScreen, viaHarness } = require('../plugin/lib/cua-screen.cjs')
+
+const EXE = 'C:\\Clinic\\clinic.exe'
+const target = { exe: EXE, appName: 'clinic', hwnd: '111', title: '门诊病历' }
+const probe = { op: 'probe', target }
+const fill = { op: 'fill', target, point: [500, 250], text: '眼红 3 天' }
+
+function fakeCua({ systemInput = true, apps, windows, clickResult = { dispatched: true } } = {}) {
+  const calls = { click: [], pressKey: [], typeText: [], getApp: [], getWindow: [] }
+  const win = {
+    click: async (point, options) => { calls.click.push([point, options]); return clickResult },
+    pressKey: async (key, modifiers, options) => { calls.pressKey.push([key, modifiers, options]); return { dispatched: true } },
+    typeText: async (text) => { calls.typeText.push(text); return { dispatched: true } },
+  }
+  const app = {
+    getWindows: async () => windows || [{ windowId: '111', title: '门诊病历', isOnScreen: true }],
+    getWindow: async (id) => { calls.getWindow.push(id); return win },
+  }
+  const cua = {
+    getCapabilities: async () => ({ platform: 'win32', sessionLocked: false, systemInput }),
+    listApps: async () => apps || [{ id: EXE, displayName: 'Clinic', isRunning: true }],
+    getApp: async (id) => { calls.getApp.push(id); return app },
+  }
+  return { cua, calls }
+}
+
+test('查看窗口操作只确认应用、可见窗口和键鼠权限，不点击', async () => {
+  const f = fakeCua()
+  const result = await operate(f.cua, probe)
+  assert.deepEqual(result, { ok: true, title: '门诊病历', systemInput: true })
+  assert.deepEqual(f.calls.getApp, [EXE])
+  assert.deepEqual(f.calls.click, [])
+  assert.deepEqual(f.calls.typeText, [])
+})
+
+test('视觉定位后的填写：相对坐标点击，清空后输入', async () => {
+  const f = fakeCua()
+  const result = await operate(f.cua, { ...fill, clear: true, system: true })
+  assert.deepEqual(result, { ok: true })
+  assert.deepEqual(f.calls.getWindow, ['111'])
+  assert.deepEqual(f.calls.click, [[[500, 250], { relative: true, useSystemInput: true }]])
+  assert.deepEqual(f.calls.pressKey, [
+    ['a', ['ctrl'], { useSystemInput: true }],
+    ['backspace', [], { useSystemInput: true }],
+  ])
+  assert.deepEqual(f.calls.typeText, ['眼红 3 天'])
+})
+
+test('只有服务支持系统键鼠且请求了 system 时才走系统输入', async () => {
+  const unsupported = fakeCua({ systemInput: false })
+  await operate(unsupported.cua, { ...fill, clear: true, system: true })
+  assert.deepEqual(unsupported.calls.click, [[[500, 250], { relative: true }]])
+  assert.deepEqual(unsupported.calls.pressKey[0][2], {})
+
+  const notRequested = fakeCua()
+  await operate(notRequested.cua, { ...fill, system: false })
+  assert.deepEqual(notRequested.calls.click, [[[500, 250], { relative: true }]])
+})
+
+test('应用按 exe 精确匹配，缺失 exe 时可用显示名兜底；找不到则拒绝', async () => {
+  const fallback = fakeCua({ apps: [{ id: 'C:\\Other\\clinic.exe', displayName: 'Clinic', isRunning: true }] })
+  await operate(fallback.cua, { op: 'probe', target: { ...target, exe: 'C:\\Old\\clinic.exe' } })
+  assert.deepEqual(fallback.calls.getApp, ['C:\\Other\\clinic.exe'])
+
+  const missing = fakeCua({ apps: [] })
+  await assert.rejects(operate(missing.cua, probe), /目标窗口所属的应用已关闭/)
+  const closed = fakeCua({ windows: [{ windowId: '222', title: '别的', isOnScreen: true }] })
+  await assert.rejects(operate(closed.cua, probe), /目标窗口已关闭或不可见/)
+  const hidden = fakeCua({ windows: [{ windowId: '111', title: '门诊病历', isOnScreen: false }] })
+  await assert.rejects(operate(hidden.cua, probe), /目标窗口已关闭或不可见/)
+})
+
+test('锁屏或非 Windows 时不会触碰窗口', async () => {
+  const locked = fakeCua()
+  locked.cua.getCapabilities = async () => ({ platform: 'win32', sessionLocked: true, systemInput: true })
+  await assert.rejects(operate(locked.cua, probe), /解锁 Windows 桌面/)
+  assert.deepEqual(locked.calls.getApp, [])
+
+  const mac = fakeCua()
+  mac.cua.getCapabilities = async () => ({ platform: 'darwin', sessionLocked: false, systemInput: true })
+  await assert.rejects(operate(mac.cua, probe), /仅支持 Windows/)
+  assert.deepEqual(mac.calls.getApp, [])
+})
+
+test('拒绝无效坐标、空操作、控制字符与超长文本；空文本只清空', async () => {
+  for (const point of [[-1, 1], [1, 1000], [1], [1, '2'], [NaN, 3], null]) {
+    const f = fakeCua()
+    await assert.rejects(operate(f.cua, { ...fill, point }), /输入框位置无效/)
+    assert.deepEqual(f.calls.click, [])
+  }
+  await assert.rejects(operate(fakeCua().cua, { ...fill, op: 'other' }), /未知的窗口操作/)
+  await assert.rejects(operate(fakeCua().cua, { ...fill, text: 'a\u0001b' }), /请核对字段文本/)
+  await assert.rejects(operate(fakeCua().cua, { ...fill, text: 'a'.repeat(3001) }), /请核对字段文本/)
+  const clearOnly = fakeCua()
+  await operate(clearOnly.cua, { ...fill, text: '', clear: true })
+  assert.deepEqual(clearOnly.calls.typeText, [])
+  assert.deepEqual(clearOnly.calls.pressKey.map((k) => k[0]), ['a', 'backspace'])
+})
+
+test('系统键鼠分发被拒绝时报错且不继续输入', async () => {
+  const f = fakeCua({ clickResult: { dispatched: false } })
+  await assert.rejects(operate(f.cua, { ...fill, system: true }), /未能向窗口发送键鼠操作/)
+  assert.deepEqual(f.calls.typeText, [])
+  assert.deepEqual(f.calls.pressKey, [])
+})
+
+test('生成程序只把病历文字当数据，不执行其中文本', async () => {
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+  const f = fakeCua()
+  const evil = '"\n); inspect("别执行") //'
+  const messages = []
+  await new AsyncFunction('cua', 'inspect', buildCode({ ...fill, text: evil, system: true }))(f.cua, (v) => {
+    messages.push(String(v))
+  })
+  assert.deepEqual(f.calls.typeText, [evil])
+  assert.equal(messages.length, 1)
+  assert.match(messages[0], /^CLINIC_RESULT_/)
+  assert.ok(!messages.some((m) => m.includes('别执行')))
+})
+
+test('生成程序捕获异常并用约定标记返回', async () => {
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
+  const f = fakeCua({ apps: [] })
+  const messages = []
+  await new AsyncFunction('cua', 'inspect', buildCode(probe))(f.cua, (v) => messages.push(String(v)))
+  assert.equal(messages.length, 1)
+  assert.match(messages[0], /^CLINIC_ERROR_/)
+  assert.match(decodeURIComponent(messages[0]), /目标窗口所属的应用已关闭/)
+})
+
+test('runScreen 调用独立服务并从约定标记读取结果', async () => {
+  let seen = null
+  const signal = new AbortController().signal
+  const run = async (code, label, gotSignal) => {
+    seen = { code, label, signal: gotSignal }
+    return '日志前 CLINIC_RESULT_' + encodeURIComponent(JSON.stringify({ ok: true, n: 2 })) + ' 日志后'
+  }
+  const value = await runScreen(fill, signal, () => ({ run }))
+  assert.deepEqual(value, { ok: true, n: 2 })
+  assert.equal(seen.signal, signal)
+  assert.match(seen.label, /视觉定位后点击并填写一个病历栏/)
+  assert.match(seen.code, /CLINIC_RESULT_/)
+  await runScreen(probe, signal, () => ({ run }))
+  assert.equal(seen.label, '门诊听记 · 确认目标窗口与键鼠权限')
+})
+
+test('runScreen 传播模型/窗口错误并拒绝不完整结果', async () => {
+  const sig = new AbortController().signal
+  const reply = (text) => () => ({ run: async () => text })
+  await assert.rejects(runScreen(probe, sig, reply('CLINIC_ERROR_' + encodeURIComponent('目标窗口已关闭'))), /目标窗口已关闭/)
+  await assert.rejects(runScreen(probe, sig, reply('没有标记')), /未返回完整结果/)
+  await assert.rejects(runScreen(probe, sig, reply('CLINIC_RESULT_%E0%A4%A')), /结果不完整/)
+  await assert.rejects(runScreen({ op: 'other', target }, sig, reply('')), /未知的电脑操作/)
+  await assert.rejects(runScreen({ op: 'probe', target: { exe: EXE } }, sig, reply('')), /请重新选择窗口/)
+  await assert.rejects(runScreen(probe, sig, null), /无法确认 DSH 独立服务/)
+  await assert.rejects(runScreen({ ...fill, point: [1000, 0] }, sig, reply('')), /输入框位置无效/)
+  await assert.rejects(runScreen({ ...fill, text: 'a\u0001' }, sig, reply('')), /请核对字段文本/)
+})
+
+test('DSH 工具与权限不满足时不发出工具调用', async () => {
+  const sig = new AbortController().signal
+  let runs = 0
+  const connection = () => ({ run: async () => { runs++; return 'CLINIC_RESULT_' + encodeURIComponent('{"ok":true}') } })
+  const status = { platform: 'win32', sessionLocked: false }
+  const ctx = (over = {}) => ({
+    get: (key) => ({
+      tools: { get: () => over.tool ?? true },
+      cuaAccess: { systemStatus: () => over.status === undefined ? status : over.status },
+    })[key],
+  })
+  assert.deepEqual(await viaHarness(ctx(), {}, probe, sig, connection), { ok: true })
+  assert.equal(runs, 1)
+  await assert.rejects(viaHarness(ctx({ tool: false }), {}, probe, sig, connection), /标准模式/)
+  await assert.rejects(viaHarness(ctx({ status: null }), {}, probe, sig, connection), /无法确认 DSH 电脑操作权限/)
+  await assert.rejects(
+    viaHarness(ctx({ status: { platform: 'darwin', accessibility: false, screenRecording: false } }), {}, probe, sig, connection),
+    /辅助功能或屏幕录制权限/,
+  )
+  await assert.rejects(viaHarness(ctx({ status: { platform: 'win32', sessionLocked: true } }), {}, probe, sig, connection), /解锁 Windows 桌面/)
+  await assert.rejects(viaHarness(ctx(), {}, probe, sig, null), /独立服务/)
+  assert.equal(runs, 1)
+})
