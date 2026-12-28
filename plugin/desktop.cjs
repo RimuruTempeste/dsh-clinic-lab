@@ -72,7 +72,12 @@ function release() {
   localService = null
 }
 async function remote(params) {
-  if (embedded) return host('cua', { params })
+  // Always run computer use from this freshly started Electron main process.
+  // In the embedded /clinic window the DSH host that spawned us keeps plugin
+  // modules loaded from the moment DSH started, so routing 'cua' back through
+  // host('cua') would keep executing an outdated copy of cua-screen.cjs after
+  // the app is updated. The consent dialog below is the same one DSH's own
+  // isolated service showed through the host.
   const askAccess = async (message, labels) => {
     const yes = labels.find((l) => ['本会话允许', 'Allow for this session'].includes(l))
     return yes && await approve(message) ? yes : null

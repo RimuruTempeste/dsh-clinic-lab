@@ -3,9 +3,40 @@
 // persisted, and starting a PTC tool on it from a window has no open turn.
 const fs = require('node:fs')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, execFileSync } = require('node:child_process')
 const { createInterface } = require('node:readline')
 const paths = require('../../runtime/paths.cjs')
+
+// The Electron helper (ClinicLab) runs from its own bundled runtime, so its
+// process.resourcesPath cannot point at the DSH installation that started it.
+// Windows keeps the real executable path in the uninstall entry; read that.
+function windowsHarnessBinary() {
+  if (process.platform !== 'win32') return null
+  const reg = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+  const roots = [
+    'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+  ]
+  for (const root of roots) {
+    let out = ''
+    try {
+      out = execFileSync(reg, ['query', root, '/s', '/f', 'DeepSeek Harness.exe', '/d'], {
+        encoding: 'latin1',
+        windowsHide: true,
+        timeout: 8000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+    } catch {
+      continue
+    }
+    for (const line of String(out).split(/\r?\n/)) {
+      if (!/DisplayIcon/i.test(line)) continue
+      const match = line.match(/([A-Za-z]:\\[^\r\n"]*?DeepSeek Harness\.exe)/i)
+      if (match && fs.existsSync(match[1])) return match[1]
+    }
+  }
+  return null
+}
 
 function launcher() {
   if (process.platform !== 'darwin' && process.platform !== 'win32') return null
@@ -39,6 +70,24 @@ function launcher() {
           path.isAbsolute(cli) && cli.endsWith(path.join('@deepseek-ai', 'dsh', 'lib', 'bin.js')) &&
           fs.existsSync(bin) && fs.existsSync(cli)) return { bin, cli }
     } catch {}
+  }
+  // Electron helper (ClinicLab) case: find the DSH installation via Windows.
+  const bin = windowsHarnessBinary()
+  if (bin) {
+    const resources = path.join(path.dirname(bin), 'resources')
+    const cli = path.join(
+      resources,
+      'app.asar',
+      'dsh',
+      'node_modules',
+      '@deepseek-ai',
+      'dsh-desktop-host',
+      'lib',
+      'cli.js',
+    )
+    // Inside Electron the asar-aware fs can see cli.js under app.asar; plain
+    // Node cannot, so check only the archive itself (same as the loop above).
+    if (fs.existsSync(path.join(resources, 'app.asar'))) return { bin, cli }
   }
   return null
 }
