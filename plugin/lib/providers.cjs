@@ -1,5 +1,25 @@
 'use strict'
 
+const fs = require('node:fs')
+const path = require('node:path')
+
+// Per-request usage log for the ClinicLab API calls (chat/vision/extract/proofread).
+// One JSON line per request that reports `usage` (or fails). Override the path with
+// CLINIC_USAGE_LOG. Default: <workspace>/.tmp/clinic-usage.jsonl.
+function usageLogPath() {
+  return process.env.CLINIC_USAGE_LOG || path.join(__dirname, '..', '..', '..', '.tmp', 'clinic-usage.jsonl')
+}
+
+function logUsage(entry) {
+  try {
+    const file = usageLogPath()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.appendFileSync(file, JSON.stringify(entry) + '\n', 'utf8')
+  } catch {
+    // Logging must never break a model request.
+  }
+}
+
 function endpoint(baseUrl, suffix) {
   const url = new URL(String(baseUrl))
   if (!['http:', 'https:'].includes(url.protocol)) throw Error('API 地址必须使用 http 或 https。')
@@ -63,24 +83,43 @@ async function chat({
   maxTokens = 4000,
   fetchImpl = fetch,
   signal,
+  purpose = 'chat',
 }) {
   const url = endpoint(baseUrl, '/chat/completions')
   const official = new URL(url).origin === 'https://api.deepseek.com'
-  const response = await fetchImpl(url, {
-    method: 'POST',
-    headers: { ...headers(apiKey), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model,
-      messages,
-      temperature,
-      max_tokens: maxTokens,
-      ...(official ? { thinking: { type: 'disabled' } } : {}),
-      ...(official && structured ? { response_format: { type: 'json_object' } } : {}),
-      stream: false,
-    }),
-    signal: signal || AbortSignal.timeout(90000),
-  })
-  const value = await responseJson(response)
+  const startedAt = new Date().toISOString()
+  const started = Date.now()
+  let value
+  try {
+    const response = await fetchImpl(url, {
+      method: 'POST',
+      headers: { ...headers(apiKey), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature,
+        max_tokens: maxTokens,
+        ...(official ? { thinking: { type: 'disabled' } } : {}),
+        ...(official && structured ? { response_format: { type: 'json_object' } } : {}),
+        stream: false,
+      }),
+      signal: signal || AbortSignal.timeout(90000),
+    })
+    value = await responseJson(response)
+  } catch (error) {
+    logUsage({
+      at: startedAt, purpose, model, endpoint: new URL(url).origin, maxTokens, structured,
+      ok: false, elapsedMs: Date.now() - started, error: String(error?.message || error).slice(0, 300),
+    })
+    throw error
+  }
+  if (value && value.usage) {
+    logUsage({
+      at: startedAt, purpose, model, endpoint: new URL(url).origin, maxTokens, structured,
+      ok: true, elapsedMs: Date.now() - started, usage: value.usage,
+      responseId: value.id || null, finishReason: value.choices?.[0]?.finish_reason || null,
+    })
+  }
   const content =
     value.choices?.[0]?.message?.content ?? value.output?.text ?? value.output_text ?? value.text ?? ''
   const text = Array.isArray(content)

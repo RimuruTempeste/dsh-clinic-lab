@@ -385,6 +385,7 @@ app
         const profile = preferences.resolveApi('llm')
         raw = await providers.chat({
           ...profile,
+          purpose: 'vision',
           temperature: 0.1,
           maxTokens: 1600,
           messages: [{
@@ -446,6 +447,7 @@ app
         const profile = preferences.resolveApi('llm', draft?.activeProfileId, draft)
         const reply = await providers.chat({
           ...profile,
+          purpose: 'test',
           messages: [{ role: 'user', content: '只回复 OK' }],
           maxTokens: 8,
         })
@@ -518,6 +520,7 @@ app
         const profile = preferences.resolveApi('llm')
         const output = await providers.chat({
           ...profile,
+          purpose: correcting ? 'proofread' : 'extract',
           structured: true,
           messages: [
             { role: 'user', content: correcting ? proofread.prompt(text) : speech.buildPrompt(text, fields) },
