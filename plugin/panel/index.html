@@ -2,111 +2,367 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <title>门诊听记 · 仿真助手</title>
+    <title>门诊听记</title>
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self'; media-src blob:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'"
     />
     <link rel="stylesheet" href="style.css" />
+    <script defer src="audio-import.js"></script>
     <script defer src="app.js"></script>
   </head>
   <body>
     <div id="mini" hidden>
-      <img src="../../icon.svg" /><strong id="miniText">门诊听记</strong><span id="miniTime">00:00</span
-      ><button id="expand">展开</button>
+      <img src="../../icon.svg" alt="" /><strong id="miniText">门诊听记</strong><span id="miniTime">00:00</span
+      ><button id="expand" type="button">展开</button>
     </div>
-    <div id="shell">
-      <header>
-        <img src="../../icon.svg" width="28" /><b>门诊听记</b><span class="tag" id="host">本地仿真</span
-        ><i></i>
-        <button id="help" title="使用帮助" data-icon="help"></button>
-        <button id="settings" title="填写和语音设置" data-icon="settings"></button>
-        <button id="pin" title="固定窗口位置" aria-pressed="false" data-icon="pin"></button>
-        <button id="fold" title="收起为小窗" data-icon="fold"></button>
-        <button id="quit" title="结束仿真" data-icon="close"></button>
+
+    <div id="shell" data-state="idle" data-paused="false">
+      <!-- 顶栏 -->
+      <header class="topbar">
+        <img class="brand" src="../../icon.svg" width="26" height="26" alt="" />
+        <h1 class="top-title">门诊听记</h1>
+        <span id="patientPill" class="patient-pill" title="当前患者（仅限仿真资料）">
+          <span id="pid">模拟甲 · 复诊</span>
+        </span>
+        <span id="targetPill" class="target-pill" title="写入位置">未绑定病历</span>
+        <span id="stateDot" class="state-dot" data-state="idle" aria-hidden="true"></span>
+        <span id="stateText" class="state-text" title="仅限仿真资料">待命</span>
+        <button id="newPatient" class="new-patient" type="button" hidden>新接诊</button>
+        <span class="top-spacer"></span>
+        <button id="help" class="icon-btn" type="button" title="使用帮助" aria-label="使用帮助" data-icon="help"></button>
+        <button
+          id="settings"
+          class="icon-btn"
+          type="button"
+          title="设置"
+          aria-label="设置"
+          data-icon="settings"
+        ></button>
+        <button
+          id="pin"
+          class="icon-btn"
+          type="button"
+          title="固定窗口位置"
+          aria-label="固定窗口位置"
+          aria-pressed="false"
+          data-icon="pin"
+        ></button>
+        <button id="fold" class="icon-btn" type="button" title="收起为小窗" aria-label="收起为小窗" data-icon="fold"></button>
+        <button id="quit" class="icon-btn" type="button" title="结束仿真" aria-label="结束仿真" data-icon="close"></button>
       </header>
-      <div class="capture">
-        <div class="pair"><span id="pid">独立草稿</span><i></i><button id="target">选择窗口</button><button id="new">新接诊</button></div>
-        <div class="meter">
-          <time id="time">00:00</time><canvas id="wave" width="480" height="92"></canvas>
-        </div>
-        <div class="bar">
-          <button id="record" data-icon="mic">开始录音</button><button id="pause" hidden>暂停</button
-          ><button id="upload" data-icon="up">导入录音</button><button id="demo">载入示例</button>
-        </div>
-        <input type="file" id="audioFile" accept="audio/*,.wav,.m4a,.mp3,.webm" hidden />
-      </div>
-      <div id="request" hidden></div>
-      <div id="mismatch" role="alert" hidden></div>
-      <nav>
-        <button data-tab="draft" class="active">病历草稿 <small id="count">0/6</small></button
-        ><button data-tab="notes">问诊原文</button><button data-tab="books">参考书</button>
-      </nav>
-      <main>
-        <section id="draft">
-          <div class="subtitle">
-            <strong>待填字段</strong><i></i>
-            <button id="aiDraft" class="link" hidden>AI 提取</button>
-            <button class="link" id="refresh" hidden>重新识别</button>
-            <label class="check" id="previewLabel"><input type="checkbox" id="ghost" />病历上预览</label>
-          </div>
-          <div id="summary" aria-live="polite" hidden></div>
-          <div id="review" aria-live="polite" hidden></div>
-          <div id="fields"></div>
-          <div id="pending" hidden></div>
-          <div class="advice">
-            <div class="row"><b>核对提醒</b><i></i><button id="goRef">查参考书 ↗</button></div>
-            <div id="warnings"></div>
-          </div>
-          <div id="suggested"></div>
-        </section>
-        <section id="notes" hidden>
-          <div class="subtitle">
-            <strong>问诊记录</strong><i></i><button id="edit" class="link">编辑全文</button>
-            <button id="proofread" class="primary">文字纠错</button>
-          </div>
-          <div id="statement">逐段核对说话人。家属发言单独列出，确认归属后再采用。</div>
-          <div id="corrections" aria-live="polite" hidden></div>
-          <div id="turns"></div>
+
+      <!-- 实时字幕带（用 div：旧版 tab() 会切换所有 section） -->
+      <div id="captionBar" class="caption-bar" aria-label="实时字幕">
+        <canvas id="wave" width="480" height="92" aria-hidden="true"></canvas>
+        <time id="time" class="caption-time">00:00</time>
+        <p id="captionText" class="caption-text">问诊时，这里会显示最近两句话</p>
+        <button id="pause" class="cap-btn" type="button" hidden>暂停</button>
+        <button id="importCancel" class="cap-btn" type="button" hidden>取消</button>
+        <span
+          id="quickToggle"
+          class="quick-toggle"
+          role="button"
+          tabindex="0"
+          aria-expanded="false"
+          aria-controls="quickInputWrap"
+          title="直接键入或粘贴对话"
+          >键入文字</span
+        >
+        <button id="captionSummary" class="caption-summary" type="button" hidden>
+          本次问诊 00:00 · 查看原文
+        </button>
+        <div id="quickInputWrap" class="quick-input-wrap" hidden>
           <textarea
-            id="script"
-            hidden
-            placeholder="可直接粘贴已脱敏的模拟问诊，每行一句。&#10;患者：双眼视物不清三个半月了。&#10;医生：以前有什么病史？"
+            id="quickInput"
+            rows="2"
             maxlength="36000"
+            placeholder="直接键入或粘贴对话，每行一句"
           ></textarea>
-          <div class="row">
-            <button class="outline" id="addLine">＋ 添加一句</button><i></i
-            ><button class="outline" id="ai">用模型复核</button
-            ><button class="primary" hidden id="extract">生成草稿</button>
+          <button id="quickExtract" class="quick-extract" type="button">整理</button>
+        </div>
+      </div>
+
+      <!-- 行内提示区 -->
+      <div class="notice-stack">
+        <div id="voiceNotice" class="inline-notice voice-notice" hidden>
+          <span id="voiceNoticeText">语音还没准备好</span>
+          <button id="voiceSetup" class="notice-action" type="button">去准备</button>
+        </div>
+        <div id="targetNotice" class="inline-notice voice-notice target-notice" hidden>
+          <span id="targetNoticeText"></span>
+          <button id="targetNoticeRetry" class="notice-action" type="button" hidden>再看一眼门诊病历</button>
+          <button id="targetNoticeSim" class="link" type="button" hidden>用内置模拟病历</button>
+        </div>
+        <div id="stateBanner" class="inline-notice state-banner" role="status" hidden>
+          <span id="stateBannerText"></span>
+          <button id="stateBannerAction" class="notice-action" type="button" hidden></button>
+        </div>
+        <div id="mismatch" class="inline-notice mismatch" role="alert" hidden></div>
+        <div id="request" class="request-bar" hidden></div>
+      </div>
+
+      <!-- 主区：六张草稿卡（主诉、现病史等都在这里，只是不套外层卡片框） -->
+      <main id="main" class="stage">
+        <section id="draft">
+          <div id="fields">
+            <article class="card" data-key="chief">
+              <div class="card-head">
+                <label for="draft-chief">主诉</label>
+                <span class="existing-tag" hidden>保留原内容</span>
+              </div>
+              <textarea id="draft-chief" rows="2" maxlength="3000" placeholder="问诊后会写在这里"></textarea>
+              <details class="evidence">
+                <summary>看原话</summary>
+                <div class="evidence-body"></div>
+              </details>
+              <div class="uncertain-bar" hidden>
+                <span class="uncertain-text">这一栏拿不准，请核对</span>
+                <span class="uncertain-actions">
+                  <button type="button" data-action="confirm" class="uncertain-confirm">确认无误</button>
+                  <button type="button" data-action="original">查看原话</button>
+                  <button type="button" data-action="ignore">忽略</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="card" data-key="present">
+              <div class="card-head">
+                <label for="draft-present">现病史</label>
+                <span class="existing-tag" hidden>保留原内容</span>
+              </div>
+              <textarea id="draft-present" rows="2" maxlength="3000" placeholder="问诊后会写在这里"></textarea>
+              <details class="evidence">
+                <summary>看原话</summary>
+                <div class="evidence-body"></div>
+              </details>
+              <div class="uncertain-bar" hidden>
+                <span class="uncertain-text">这一栏拿不准，请核对</span>
+                <span class="uncertain-actions">
+                  <button type="button" data-action="confirm" class="uncertain-confirm">确认无误</button>
+                  <button type="button" data-action="original">查看原话</button>
+                  <button type="button" data-action="ignore">忽略</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="card" data-key="past">
+              <div class="card-head">
+                <label for="draft-past">既往史</label>
+                <span class="existing-tag" hidden>保留原内容</span>
+              </div>
+              <textarea id="draft-past" rows="2" maxlength="3000" placeholder="问诊后会写在这里"></textarea>
+              <details class="evidence">
+                <summary>看原话</summary>
+                <div class="evidence-body"></div>
+              </details>
+              <div class="uncertain-bar" hidden>
+                <span class="uncertain-text">这一栏拿不准，请核对</span>
+                <span class="uncertain-actions">
+                  <button type="button" data-action="confirm" class="uncertain-confirm">确认无误</button>
+                  <button type="button" data-action="original">查看原话</button>
+                  <button type="button" data-action="ignore">忽略</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="card" data-key="allergy">
+              <div class="card-head">
+                <label for="draft-allergy">过敏史</label>
+                <span class="existing-tag" hidden>保留原内容</span>
+              </div>
+              <textarea id="draft-allergy" rows="2" maxlength="3000" placeholder="问诊后会写在这里"></textarea>
+              <details class="evidence">
+                <summary>看原话</summary>
+                <div class="evidence-body"></div>
+              </details>
+              <div class="uncertain-bar" hidden>
+                <span class="uncertain-text">这一栏拿不准，请核对</span>
+                <span class="uncertain-actions">
+                  <button type="button" data-action="confirm" class="uncertain-confirm">确认无误</button>
+                  <button type="button" data-action="original">查看原话</button>
+                  <button type="button" data-action="ignore">忽略</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="card" data-key="exam">
+              <div class="card-head">
+                <label for="draft-exam">体格检查</label>
+                <span class="existing-tag" hidden>保留原内容</span>
+              </div>
+              <textarea id="draft-exam" rows="2" maxlength="3000" placeholder="问诊后会写在这里"></textarea>
+              <details class="evidence">
+                <summary>看原话</summary>
+                <div class="evidence-body"></div>
+              </details>
+              <div class="uncertain-bar" hidden>
+                <span class="uncertain-text">这一栏拿不准，请核对</span>
+                <span class="uncertain-actions">
+                  <button type="button" data-action="confirm" class="uncertain-confirm">确认无误</button>
+                  <button type="button" data-action="original">查看原话</button>
+                  <button type="button" data-action="ignore">忽略</button>
+                </span>
+              </div>
+            </article>
+
+            <article class="card" data-key="tests">
+              <div class="card-head">
+                <label for="draft-tests">辅助检查结果</label>
+                <span class="existing-tag" hidden>保留原内容</span>
+              </div>
+              <textarea id="draft-tests" rows="2" maxlength="3000" placeholder="问诊后会写在这里"></textarea>
+              <details class="evidence">
+                <summary>看原话</summary>
+                <div class="evidence-body"></div>
+              </details>
+              <div class="uncertain-bar" hidden>
+                <span class="uncertain-text">这一栏拿不准，请核对</span>
+                <span class="uncertain-actions">
+                  <button type="button" data-action="confirm" class="uncertain-confirm">确认无误</button>
+                  <button type="button" data-action="original">查看原话</button>
+                  <button type="button" data-action="ignore">忽略</button>
+                </span>
+              </div>
+            </article>
           </div>
-          <p class="sub" id="voiceNote"></p>
-        </section>
-        <section id="books" hidden>
-          <div class="subtitle">
-            <strong>本地资料库</strong><i></i><button class="link" id="library">管理与导入</button>
+
+          <!-- 旧版逻辑兼容节点：保留 ID，主视觉不展示 -->
+          <div id="legacyCompat" hidden aria-hidden="true">
+            <div id="summary" aria-live="polite" hidden></div>
+            <div id="review" aria-live="polite" hidden></div>
+            <div id="pending" hidden></div>
+            <div id="warnings"></div>
+            <div id="suggested"></div>
+            <span id="status" aria-live="polite">仅限仿真资料 · 确认前不写入</span>
+            <span id="host">本地仿真</span>
+            <label class="check" id="previewLabel"><input type="checkbox" id="ghost" />预览到病历</label>
+            <button id="aiDraft" class="link" type="button" hidden>整理</button>
+            <button id="refresh" class="link" type="button" hidden>重新整理</button>
+            <button id="goRef" type="button">查参考书</button>
+            <button id="fill" class="primary" type="button" disabled>写入病历</button>
+            <nav id="legacyTabs" hidden>
+              <button type="button" data-tab="draft" class="active">
+                病历草稿 <small id="count">0/6</small>
+              </button>
+              <button type="button" data-tab="notes">问诊原文</button>
+              <button type="button" data-tab="books">参考书</button>
+            </nav>
           </div>
-          <form class="row" id="lookup">
-            <input id="query" placeholder="输入症状或检查项目" maxlength="200" /><button class="primary">
-              检索
-            </button>
-          </form>
-          <p class="sub">引用与患者陈述分开展示，核对原文后可复制出处。</p>
-          <div id="hits"></div>
         </section>
       </main>
-      <footer>
-        <div class="row">
-          <span id="status" aria-live="polite">仅限模拟资料 · 确认前不写入</span><i></i
-          ><button class="link" id="undo" disabled>撤销填写</button>
+
+      <!-- 底部固定操作条 -->
+      <footer class="bottombar">
+        <button id="undo" class="undo-btn" type="button" disabled>撤销</button>
+        <button id="record" class="record-btn" type="button" data-icon="mic">开始问诊</button>
+        <button id="more" class="more-btn" type="button">更多…</button>
+        <div id="importRow" class="import-row">
+          <span id="importLink" class="import-link" role="button" tabindex="0">导入录音</span>
+          <span class="import-note">选一段录音，整理后写入门诊病历</span>
         </div>
-        <button id="fill" class="primary" disabled>确认填写</button>
       </footer>
+
+      <!-- 「更多…」抽屉 -->
+      <div id="moreDrawer" class="more-drawer" hidden>
+        <div class="drawer-scrim" aria-hidden="true"></div>
+        <div class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="moreTitle">
+          <div class="drawer-head">
+            <b id="moreTitle">更多</b>
+            <button
+              id="moreClose"
+              class="icon-btn"
+              type="button"
+              title="关闭"
+              aria-label="关闭"
+              data-icon="close"
+            ></button>
+          </div>
+          <div class="drawer-list">
+            <button id="moreNotes" class="more-item-btn" type="button">问诊原文</button>
+            <button id="moreBooks" class="more-item-btn" type="button">参考书</button>
+            <div class="more-row" id="moreUpload">
+              <button id="upload" class="more-item-btn" type="button" data-icon="up">导入录音</button>
+            </div>
+            <div class="more-row" id="moreDemo">
+              <button id="demo" class="more-item-btn" type="button">载入示例</button>
+            </div>
+            <div class="more-row" id="moreNew">
+              <button id="new" class="more-item-btn" type="button">新接诊</button>
+            </div>
+            <div class="more-row" id="moreWindow">
+              <button id="target" class="more-item-btn" type="button">绑定病历窗口</button>
+            </div>
+            <button id="moreSettings" class="more-item-btn" type="button">设置</button>
+            <button id="moreHelp" class="more-item-btn" type="button">使用帮助</button>
+            <button id="moreUndo" class="more-item-btn" type="button">撤销</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 全屏二级页 -->
+      <div id="secondary" class="secondary" hidden role="dialog" aria-modal="true" aria-labelledby="secondaryTitle">
+        <header class="secondary-bar">
+          <button id="secondaryBack" class="icon-btn" type="button" title="返回" aria-label="返回">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+          </button>
+          <h2 id="secondaryTitle">问诊原文</h2>
+        </header>
+        <div class="secondary-body">
+          <section id="notes" hidden>
+            <div class="subtitle">
+              <strong>问诊记录</strong><i></i>
+              <button id="edit" class="link" type="button">编辑全文</button>
+              <button id="proofread" class="primary" type="button">纠正错字</button>
+            </div>
+            <div id="statement">逐段核对是谁说的。家属的话单独列出，确认归属后再采用。</div>
+            <div id="corrections" aria-live="polite" hidden></div>
+            <div id="turns"></div>
+            <textarea
+              id="script"
+              hidden
+              placeholder="可直接粘贴已脱敏的模拟问诊，每行一句。&#10;患者：双眼视物不清三个半月了。&#10;医生：以前有什么病史？"
+              maxlength="36000"
+            ></textarea>
+            <div class="row notes-actions">
+              <button id="addLine" class="outline" type="button">＋ 添加一句</button><i></i>
+              <button id="ai" class="outline" type="button">再整理一遍</button>
+              <button id="extract" class="primary" type="button" hidden>整理成草稿</button>
+            </div>
+            <p class="sub" id="voiceNote"></p>
+          </section>
+
+          <section id="books" hidden>
+            <div class="subtitle">
+              <strong>参考书</strong><i></i>
+              <button id="library" class="link" type="button">管理与导入</button>
+            </div>
+            <form class="row" id="lookup">
+              <input id="query" type="text" placeholder="输入症状或检查项目" maxlength="200" />
+              <button class="primary" type="submit">检索</button>
+            </form>
+            <p class="sub">引用与患者陈述分开展示，核对原文后可复制出处。</p>
+            <div id="hits"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- 轻提示 -->
+      <div id="toast" class="toast" hidden role="status" aria-live="polite">
+        <span id="toastText"></span>
+        <button id="toastAction" class="toast-action" type="button" hidden></button>
+      </div>
     </div>
+
+    <input type="file" id="audioFile" accept="audio/*,.m4a,.aac,.mp3,.wav,.flac,.ogg,.webm" hidden />
+
     <dialog id="modal">
       <div class="row">
         <h3></h3>
-        <i></i><button id="dismiss" data-icon="close" title="关闭"></button>
+        <i></i><button id="dismiss" data-icon="close" type="button" title="关闭" aria-label="关闭"></button>
       </div>
       <div id="detail"></div>
       <div class="row" id="choices"></div>

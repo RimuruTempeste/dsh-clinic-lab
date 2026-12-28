@@ -4,7 +4,23 @@ const { spawn } = require('node:child_process'),
   path = require('node:path')
 
 const prefix = 'CLINICLAB_QWEN:',
-  workers = new Map()
+  workers = new Map(),
+  // Qwen3-ASR 的 Python 进程加载模型后会常驻大量内存；闲置一段时间后退出释放内存，
+  // 下次转写按需重新加载。
+  IDLE_MS = Number(process.env.CLINICLAB_QWEN_IDLE_MS) || 180000
+
+function scheduleIdle(key, worker) {
+  clearTimeout(worker.timer)
+  worker.timer = setTimeout(() => {
+    if (worker.pending.size) return
+    if (workers.get(key) === worker) workers.delete(key)
+    try {
+      worker.proc.stdin.end()
+      worker.proc.kill()
+    } catch {}
+  }, IDLE_MS)
+  worker.timer.unref?.()
+}
 
 function configKey(profile) {
   return JSON.stringify([
@@ -66,12 +82,14 @@ function ensureWorker(profile) {
     stderr: '',
     ready: null,
     rejectReady: null,
+    timer: null,
   }
   worker.ready = new Promise((resolve, reject) => {
     worker.resolveReady = resolve
     worker.rejectReady = reject
   })
   const fail = (message) => {
+    clearTimeout(worker.timer)
     if (!worker.failed) {
       worker.failed = message
       worker.rejectReady(Error(message))
@@ -108,6 +126,7 @@ function ensureWorker(profile) {
         clearTimeout(task.timer)
         if (message.type === 'result') task.resolve(String(message.text || '').trim())
         else task.reject(Error(message.message || 'Qwen3-ASR 推理失败。'))
+        if (!worker.pending.size) scheduleIdle(key, worker)
       }
     }
   })
@@ -152,13 +171,15 @@ async function transcribeWav(wav, profile) {
 }
 
 function stopAll() {
-  for (const worker of workers.values())
+  for (const worker of workers.values()) {
+    clearTimeout(worker.timer)
     if (!worker.proc.killed) {
       try {
         worker.proc.stdin.end()
         worker.proc.kill()
       } catch {}
     }
+  }
   workers.clear()
 }
 

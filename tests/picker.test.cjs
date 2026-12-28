@@ -144,7 +144,7 @@ test('没有门诊号也能填写和撤销：按画面坐标操作并更新回�
   assert.equal(out.undo, true)
   assert.deepEqual(f.calls.remote[0], {
     op: 'fill', target: { exe: 'C:\\clinic.exe', appName: 'clinic', hwnd: '101', title: '病历客户端' },
-    point: [100, 200], text: '眼红 3 天', clear: false, system: true,
+    point: [100, 200], field: '主诉', text: '眼红 3 天', clear: false, system: true,
   })
   assert.deepEqual(f.calls.notify.map((n) => n.key), ['chief'])
   let state = await f.picker.inspect()

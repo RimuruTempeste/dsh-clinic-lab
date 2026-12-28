@@ -11,7 +11,80 @@ const sideOf = (s) => {
   )
   return names.length === 1 ? names[0] + '眼' : ''
 }
-function enrich(draft, { locked, relatives, instructions, labels, number }) {
+// 契约 §1.3：汇总每栏“拿不准”标记。纯函数，不读磁盘、不发请求。
+// 来源：① 来源片段含未区分说话人；② 家属转述或待核对/歧义/冲突类 pending；③ 本地规则低把握（locked/lowConfidence）。
+const uncertainReason = /核对|歧义|待确认|冲突|不一致|矛盾|不同说法|尚未确认|未确认/
+const reasonKeyHints = [
+  [/过敏/, 'allergy'],
+  [/既往|病史|糖尿病|高血压|血糖|鼻炎|基础病|慢性病/, 'past'],
+  [/眼压|视力|查体|体格检查/, 'exam'],
+  [/辅助检查|检查报告|OCT|CT|B超/, 'tests'],
+  [/眼别|哪只眼|主诉|视物|眼痛|眼红|眼胀|异物感|畏光|流泪|飞蚊|黑影/, 'chief'],
+  [/持续时间|多久|多长时间|经过|漏用|点药|用药/, 'present'],
+]
+function keyFromReason(reason, labels) {
+  for (const [key, label] of Object.entries(labels || {})) {
+    if (reason.startsWith(label)) return key
+  }
+  for (const [re, key] of reasonKeyHints) if (re.test(reason)) return key
+  return ''
+}
+function collectUncertain(draft, { labels = {}, locked = null, lowConfidence = null } = {}) {
+  const uncertain = { ...(draft.uncertain || {}) }
+  const low = { ...(draft.lowConfidence || {}) }
+  const known = (key) => Object.prototype.hasOwnProperty.call(labels, key)
+  const markU = (key) => {
+    if (known(key)) uncertain[key] = true
+  }
+  const markL = (key) => {
+    if (known(key)) low[key] = true
+  }
+  const turns = Array.isArray(draft.turns) ? draft.turns : []
+  const byId = new Map(turns.map((t) => [t.id, t]))
+  const roleOf = (s) => byId.get(s.id)?.role || s.role || ''
+  const sourceIds = (key) => new Set((draft.sources?.[key] || []).map((s) => s.id))
+  const fieldKeys = Object.keys(draft.fields || {})
+  // ① 该栏来源里有说话人未区分的片段；家属转述若因兜底路径进入该栏，也必须标黄默认不写。
+  for (const key of fieldKeys) {
+    const roles = (draft.sources?.[key] || []).map((s) => roleOf(s))
+    if (roles.includes('未区分') || roles.includes('家属')) markU(key)
+  }
+  // ② 家属转述，或原因含核对/歧义/待确认/冲突等的待核对项。
+  for (const item of draft.pending || []) {
+    const reason = String(item.reason || '')
+    const refs = item.sources || []
+    const ids = new Set(refs.map((s) => s.id))
+    const family = item.kind === '家属' || refs.some((s) => roleOf(s) === '家属')
+    const ambiguous = uncertainReason.test(reason)
+    if (!family && !ambiguous) continue
+    let key = item.key && known(item.key) ? item.key : keyFromReason(reason, labels)
+    if (!key) {
+      // 原因没有栏名时，用待核对片段反查它支撑过哪一栏。
+      key = fieldKeys.find((k) => [...sourceIds(k)].some((id) => ids.has(id))) || ''
+    }
+    if (key) {
+      markU(key)
+      if (ambiguous) markL(key)
+    } else {
+      for (const k of fieldKeys) if ([...sourceIds(k)].some((id) => ids.has(id))) markU(k)
+    }
+  }
+  // ③ 本地整理明确低把握：冲突/未能匹配而清空的栏、显式 lowConfidence。
+  for (const key of locked || []) {
+    markU(key)
+    markL(key)
+  }
+  for (const key of lowConfidence || []) {
+    markU(key)
+    markL(key)
+  }
+  for (const key of Object.keys(low)) markU(key)
+  for (const key of Object.keys(uncertain)) if (!known(key)) delete uncertain[key]
+  for (const key of Object.keys(low)) if (!known(key)) delete low[key]
+  return { uncertain, lowConfidence: low }
+}
+
+function enrich(draft, { locked, relatives, instructions, labels, number, lowConfidence }, hooks = {}) {
   const { turns, fields, evidence, sources } = draft
   const pending = [],
     facts = []
@@ -27,15 +100,24 @@ function enrich(draft, { locked, relatives, instructions, labels, number }) {
         period: key === 'past' ? '既往' : '本次问诊',
       })
   }
-  function ask(reason, refs, kind = '核对') {
+  function ask(reason, refs, kind = '核对', key = '') {
     const src = uniq(refs.filter(Boolean)).map((t) => ref(t))
-    if (src.length && !pending.some((x) => x.reason === reason && x.sources[0].id === src[0].id))
-      pending.push({ reason, sources: src, kind })
+    if (src.length && !pending.some((x) => x.reason === reason && x.sources[0].id === src[0].id)) {
+      const item = { reason, sources: src, kind }
+      if (key) item.key = key
+      pending.push(item)
+      hooks.onPending?.(item)
+    }
   }
   function add(key, value, refs, period = '本次问诊') {
-    if (!value || locked.has(key) || fields[key].includes(value)) return
+    if (!value || locked.has(key) || fields[key].includes(value)) return false
     const src = uniq(refs.filter(Boolean)).map((t) => ref(t))
-    if (!src.length) return
+    if (!src.length) return false
+    // 家属转述只能进入待核对，不能在跨轮合并时悄悄写进草稿。
+    if (src.some((s) => (byId.get(s.id)?.role ?? s.role) === '家属')) {
+      ask('家属转述不能直接写入，请核对陈述对象。', src, '家属', key)
+      return false
+    }
     const sentence = value.replace(/[。；]+$/, '') + '。'
     fields[key] += sentence
     facts.push({ key, value: sentence, sources: src, subject: '患者', period })
@@ -44,6 +126,7 @@ function enrich(draft, { locked, relatives, instructions, labels, number }) {
         evidence[key] = uniq([...evidence[key], s.quote])
         sources[key].push(s)
       }
+    return true
   }
   function symptom(value, refs) {
     if (!fields.chief) add('chief', value, refs)
@@ -83,14 +166,19 @@ function enrich(draft, { locked, relatives, instructions, labels, number }) {
       ask(/哪只眼|哪一边/.test(q) ? '眼别尚未确认。' : '持续时间尚未确认。', [prev, t])
     if (
       t.role === '医生' &&
-      /裸眼视力/.test(s) &&
+      /(?:裸眼|矫正)?视力/.test(s) &&
       !instructions.test(s) &&
       !relatives.test(s) &&
       !/以前|上次|曾经|昨日|昨天|旧|去年|自述|[？?]|可能|还是|或是|不确定|家属|别人|否认/.test(s)
     ) {
+      const visionMatch = s.match(/(?:裸眼|矫正)?视力/)
+      const visionLabel = /矫正视力/.test(visionMatch[0])
+        ? '矫正视力'
+        : /裸眼视力/.test(visionMatch[0])
+          ? '裸眼视力'
+          : '视力'
       const part = s
-        .split('裸眼视力')
-        .pop()
+        .slice(visionMatch.index + visionMatch[0].length)
         .split(/[。；]|眼压|矫正/)[0]
       for (const m of part.matchAll(
         /([左右])眼?\s*(?:为|是)?\s*([零〇一二两三四五六七八九十\d]+(?:[点.][零〇一二三四五六七八九\d]+)?)(?=[，,。；、\s左右]|$)/g,
@@ -102,9 +190,9 @@ function enrich(draft, { locked, relatives, instructions, labels, number }) {
         if (!/^\d+(\.\d+)?$/.test(v)) continue
         const old = vision.get(m[1])
         if (old && old.v !== v && !/更正|改为/.test(s)) {
-          ask(m[1] + '眼裸眼视力数值冲突。', [old.t, t])
-          vision.set(m[1], { v: null, t })
-        } else vision.set(m[1], { v, t })
+          ask(m[1] + '眼视力数值冲突。', [old.t, t], '核对', 'exam')
+          vision.set(m[1], { v: null, t, label: visionLabel })
+        } else vision.set(m[1], { v, t, label: visionLabel })
       }
     }
     if (t.role === '患者' && !instructions.test(s) && /^鼻炎有的[。，]/.test(s))
@@ -217,12 +305,14 @@ function enrich(draft, { locked, relatives, instructions, labels, number }) {
       symptom(sideOf(q) + '看线条弯曲' + (s.match(/[一二两三四五六七八九十\d]+来?天/)?.[0] || ''), [prev, t])
   }
   const acuity = ['右', '左'].filter((k) => vision.get(k)?.v)
-  if (acuity.length)
+  if (acuity.length) {
+    const visionLabel = vision.get(acuity[0])?.label || '裸眼视力'
     add(
       'exam',
-      '裸眼视力：' + acuity.map((k) => (k === '右' ? 'R ' : 'L ') + vision.get(k).v).join('，'),
+      visionLabel + '：' + acuity.map((k) => (k === '右' ? 'R ' : 'L ') + vision.get(k).v).join('，'),
       acuity.map((k) => vision.get(k).t),
     )
+  }
   // 需要多次回答才能完整描述的症状，分别保留参与判断的问句和答句。
   const doctor = (re) => turns.find((t) => t.role === '医生' && re.test(t.text))
   const answers = (re) =>
@@ -295,11 +385,18 @@ function enrich(draft, { locked, relatives, instructions, labels, number }) {
     ask(
       labels[key] + '信息有歧义，请核对原话。',
       turns.filter((t) => eligible(t) && (!pattern || pattern.test(t.text))).slice(-4),
+      '核对',
+      key,
     )
   }
   draft.warnings = draft.warnings.filter(
     (w) => !Object.keys(fields).some((k) => fields[k] && w === '尚未明确' + labels[k] + '。'),
   )
-  return { ...draft, pending, sources, facts: facts.filter((f) => !locked.has(f.key)) }
+  const result = { ...draft, pending, sources, facts: facts.filter((f) => !locked.has(f.key)) }
+  const marks = collectUncertain(result, { labels, locked, lowConfidence })
+  result.uncertain = marks.uncertain
+  result.lowConfidence = marks.lowConfidence
+  hooks.onEnrich?.(result)
+  return result
 }
-module.exports = { enrich }
+module.exports = { enrich, collectUncertain }

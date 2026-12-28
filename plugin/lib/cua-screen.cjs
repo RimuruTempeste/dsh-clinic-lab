@@ -60,15 +60,18 @@ async function operate(cua, params) {
     }
   }
   const win = await app.getWindow(String(target.hwnd))
-  // DSH only admits relative coordinates after a fresh observation of this
-  // window. Read a detailed snapshot: the native bounds of each field also let
-  // us check the model's point before any key is sent. The screenshot point is
-  // measured against the whole window, so a point that is a little off (for
-  // example a few pixels inside the bottom of the field above) must fall back
-  // to the centre of the requested field instead of filling the wrong one.
+  // DSH only admits a window click after a fresh observation of this window.
+  // Current DSH builds report `coordinateSpace: "screenshot-pixels"` and accept
+  // 0–1000 normalized points (older builds used `relative`). Read a detailed
+  // snapshot: the native bounds of each field also let us check the model's
+  // point before any key is sent. The screenshot point is measured against the
+  // whole window, so a point that is a little off (for example a few pixels
+  // inside the bottom of the field above) must fall back to the centre of the
+  // requested field instead of filling the wrong one.
   const tree = await win.getAccessibilityTree({ details: true, maxElements: 400, maxDepth: 12 })
   const FIELD_IDS = { 主诉: '111', 现病史: '112', 既往史: '113', 过敏史: '114', 体格检查: '115', 辅助检查结果: '116' }
   let clickPoint = point
+  let fieldLine = ''
   const fieldLabel = typeof params.field === 'string' ? params.field : ''
   const fieldId = Object.prototype.hasOwnProperty.call(FIELD_IDS, fieldLabel) ? FIELD_IDS[fieldLabel] : ''
   const frame = found.bounds
@@ -77,6 +80,7 @@ async function operate(cua, params) {
   if (fieldId && validFrame) {
     const line = String(tree || '').split(/\r?\n/).find((l) =>
       l.includes('automationId="' + fieldId + '"') && l.includes('bounds=[') && l.includes('"' + fieldLabel + '" ='))
+    fieldLine = line || ''
     const m = line && line.match(/bounds=\[(-?\d+),(-?\d+),(\d+),(\d+)\]/)
     if (m) {
       const bx = Number(m[1]), by = Number(m[2]), bw = Number(m[3]), bh = Number(m[4])
@@ -92,13 +96,37 @@ async function operate(cua, params) {
       }
     }
   }
-  await send(() => win.click(clickPoint, { relative: true, ...input }))
+  const coords = cap.coordinateSpace === 'screenshot-pixels' ? { normalized: true } : { relative: true }
+  await send(() => win.click(clickPoint, { ...coords, ...input }))
   await sleep(220)
   if (params.clear) {
-    await send(() => win.pressKey('a', ['ctrl'], input))
-    await sleep(80)
-    await send(() => win.pressKey('backspace', [], input))
-    await sleep(120)
+    // The old Ctrl+A shortcut does not select all in this Win32 form, so clear
+    // through the control's text selection when DSH provides it; fall back to
+    // Ctrl+A / Backspace elsewhere.
+    let cleared = false
+    if (fieldLine) {
+      const elemId = (fieldLine.match(/^\s*-\s*\[([^\]]+)\]/) || [])[1] || ''
+      const valueMatch = fieldLine.match(new RegExp('"' + fieldLabel + '"\\s*=\\s*("(?:\\\\.|[^"\\\\])*")'))
+      let beforeText = ''
+      try {
+        beforeText = valueMatch ? JSON.parse(valueMatch[1]) : ''
+      } catch {}
+      if (elemId && beforeText && typeof win.selectText === 'function') {
+        try {
+          await send(() => win.selectText(elemId, beforeText, { selectionType: 'text' }))
+          await sleep(120)
+          await send(() => win.pressKey('backspace', [], input))
+          await sleep(120)
+          cleared = true
+        } catch {}
+      }
+    }
+    if (!cleared) {
+      await send(() => win.pressKey('a', ['ctrl'], input))
+      await sleep(80)
+      await send(() => win.pressKey('backspace', [], input))
+      await sleep(120)
+    }
   }
   if (text) await send(() => win.typeText(text))
   return { ok: true }

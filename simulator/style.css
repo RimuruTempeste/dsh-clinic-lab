@@ -141,3 +141,46 @@ button.primary:hover:not(:disabled) { background: #1968ac; border-color: #1968ac
   body, main { display: block; height: auto; overflow: visible; margin: 0; padding: 0; background: white; }
   .paper { width: 100%; min-width: 0; box-shadow: none; padding: 0; border: 0; zoom: 1 !important; font-size: 12pt; }
 }
+
+/* 写入态反馈（仿真页配合要求）：柔和青绿底色与下划线淡出，只动颜色/阴影，不改变尺寸与布局 */
+textarea.clinic-writing {
+  animation: clinicWritingFade 500ms ease-out;
+}
+@keyframes clinicWritingFade {
+  0% {
+    background-color: rgba(38, 178, 148, .24);
+    box-shadow: inset 0 -2px 0 rgba(20, 148, 122, .55);
+  }
+  65% {
+    background-color: rgba(38, 178, 148, .10);
+    box-shadow: inset 0 -2px 0 rgba(20, 148, 122, .22);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 0 -2px 0 rgba(20, 148, 122, 0);
+  }
+}
+/* 绿色预览占位：与主进程注入的样式保持一致，单独打开仿真页时同样可见 */
+.clinic-preview::placeholder { color: #087968; opacity: .86; }
+.clinic-preview:placeholder-shown { background-color: #e7f8f1; }
+/* footer 写入进度：无文案时不占位，空间不足时低调省略，不挤动缩放控件 */
+#writeStatus {
+  display: none;
+  margin-left: 14px;
+  padding-left: 14px;
+  border-left: 1px solid #c7d4de;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #1f7a63;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 36vw;
+}
+#writeStatus:not(:empty) { display: inline-block; }
+@media (max-width: 539px) {
+  #writeStatus { margin-left: 6px; padding-left: 6px; max-width: 34vw; font-size: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  textarea.clinic-writing { animation-duration: 1ms; }
+}

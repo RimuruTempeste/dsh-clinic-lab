@@ -5,7 +5,7 @@
  * 字段来源是输入中连续出现的原话，缺项留空。签名、医嘱、处方不在字段表内。
  */
 const { requestOf } = require('./requests.cjs')
-const { enrich } = require('./conversation.cjs')
+const { enrich, collectUncertain } = require('./conversation.cjs')
 const spoken = require('./spoken.cjs')
 const labels = {
   chief: '主诉',
@@ -159,12 +159,35 @@ function questionTopic(s) {
   return ''
 }
 
-function extract(transcript) {
+// 把泛化的过敏否定整理成统一说法；阳性“对某药/食物过敏”保持原句，不扩写。
+function normalizeAllergy(value) {
+  const v = String(value || '').trim()
+  if (/^(?:没有|否认|无)(?:药物)?过敏史?$/.test(v))
+    return '否认' + (v.includes('药物') ? '药物' : '') + '过敏史'
+  if (/^(?:没有|否认|无)$/.test(v)) return '否认过敏史'
+  // 句首（可带也/还/并）为否定的泛化说法，如“没有什么过敏的”“也没有食物过敏”。
+  const deny = v.match(/^(?:也|还|并|就)?(?:我)?(?:没有|没|否认|无)([^，,。；;！!？?]{0,8}?)过敏/)
+  if (deny && !/(?:对|曾|会).+过敏/.test(v)) {
+    const kind = /药物|药品|药/.test(deny[1])
+      ? '药物'
+      : /食物|海鲜|鸡蛋|牛奶|吃的/.test(deny[1])
+        ? '食物'
+        : ''
+    return '否认' + kind + '过敏史'
+  }
+  return v
+}
+
+function extract(transcript, options = {}) {
   const turns = splitTurns(transcript)
+  turns.forEach((turn, index) => options.onTurn?.(turn, index))
+  let segmentIndex = 0
   const fields = makeMap(() => ''),
     evidence = makeMap(() => [])
   const warnings = []
   const locked = new Set()
+  // 本地规则明确低把握（冲突、未能匹配的数值或眼别）的栏，汇总进 draft.lowConfidence。
+  const lowConfidence = new Set()
   const set = (key, text, quotes) => {
     if (locked.has(key)) return
     fields[key] = finish(text)
@@ -178,6 +201,7 @@ function extract(transcript) {
     fields[key] = ''
     evidence[key] = []
     locked.add(key)
+    lowConfidence.add(key)
     warnings.push(labels[key] + '有' + why + '，请听原话后手动核对。')
   }
   const history = (key, content, quotes, fix) => {
@@ -220,6 +244,7 @@ function extract(transcript) {
     for (const raw of role === '未区分' ? parts.flatMap(spoken.splitAnswer) : parts) {
       const quote = { id, role, label, quote: raw.trim() }
       if (!quote.quote) continue
+      options.onSegment?.({ ...quote, index: segmentIndex++ })
       let s = trim(quote.quote.normalize('NFKC').replace(/\s+/g, ''))
       const prev = pending
       const dictationPrefix = dictationQuote
@@ -238,8 +263,16 @@ function extract(transcript) {
         continue
       if (role === '未区分' && /(?:^|,)(?:他|她|别人|人家|家属|您说|你说)/.test(s)) continue
       if (question(s)) {
-        pending = role === '患者' ? null : { topic: questionTopic(s.replace(/[?？]/g, '')), quote, role }
-        continue
+        // “没有什么过敏的”虽含“什么”，但属于否定陈述，不能按提问丢弃。
+        const allergyDenial =
+          role !== '医生' &&
+          /过敏/.test(s) &&
+          !/[?？]/.test(s) &&
+          /^(?:也|还|并|就)?(?:我)?(?:没有|没|否认|无)/.test(s)
+        if (!allergyDenial) {
+          pending = role === '患者' ? null : { topic: questionTopic(s.replace(/[?？]/g, '')), quote, role }
+          continue
+        }
       }
       const fix = correction.test(s)
       if (fix) {
@@ -404,11 +437,7 @@ function extract(transcript) {
             /过敏史[：:]/.test(clause) ||
             denied.test(value)
           ) {
-            const normalized = /^(?:没有|否认|无)(?:药物)?过敏史?$/.test(value)
-              ? '否认' + (value.includes('药物') ? '药物' : '') + '过敏史'
-              : /^(?:没有|否认|无)$/.test(value)
-                ? '否认过敏史'
-                : value
+            const normalized = normalizeAllergy(value)
             if (/^(?:药物)?过敏史$/.test(value)) continue
             history('allergy', normalized, source, fix)
             lastKey = 'allergy'
@@ -418,7 +447,12 @@ function extract(transcript) {
         if (
           /(体健|身体健康|身体很好|身体挺好|身体一直很好|没有基础病|无基础病|无慢性病)/.test(clause) ||
           /^既往(?:病)?史[：:]/.test(clause) ||
-          (disease.test(clause) && /^(?:既往|以前|平时|有|患|过去|之前|从来|没|无|否认|病史)/.test(clause))
+          (disease.test(clause) && /^(?:既往|以前|平时|有|患|过去|之前|从来|没|无|否认|病史)/.test(clause)) ||
+          // “高血压五年了”这类疾病名开头、后接病程的既往陈述。
+          (disease.test(clause) &&
+            /^(?:我|俺)?(?:有|患)?(?:高血压|糖尿病|心脏病|冠心病|哮喘|青光眼|白内障|葡萄膜炎|近视|手术史|外伤史)(?:[一二两三四五六七八九十百零\d]+(?:年|个月|月|天|周))?/.test(
+              clause,
+            ))
         ) {
           const value = clause.replace(/^既往(?:病)?史[：:]/, '')
           history(
@@ -524,9 +558,23 @@ function extract(transcript) {
   const texts = makeMap((k) => uniq(sources[k].map((s) => s.quote)))
   const draft = enrich(
     { fields, sources, evidence: texts, warnings: uniq(warnings), turns },
-    { locked, relatives, instructions, labels, number },
+    { locked, relatives, instructions, labels, number, lowConfidence },
+    { onPending: options.onPending, onEnrich: options.onEnrich },
   )
-  return spoken.addSpoken(draft, { locked, relatives, instructions, labels, uncertain, question })
+  const finalized = spoken.addSpoken(draft, {
+    locked,
+    relatives,
+    instructions,
+    labels,
+    uncertain,
+    question,
+  })
+  // 家属 pending 与 spoken 阶段新增的待核对项也要纳入标记，故在全部整理完成后汇总一次。
+  const marks = collectUncertain(finalized, { labels, locked, lowConfidence })
+  finalized.uncertain = marks.uncertain
+  finalized.lowConfidence = marks.lowConfidence
+  options.onDraft?.(finalized)
+  return finalized
 }
 
 function buildPrompt(transcript, current) {
@@ -677,4 +725,169 @@ function normalizeModel(result, transcript, current) {
 function negativeStatement(text) {
   return denied.test(text) || /不痛|不痒|不怕|说错|别人|右眼还是左眼|不太确定/.test(text)
 }
-module.exports = { extract, buildPrompt, normalizeModel }
+
+/*
+ * 自动选听写通道（契约 §3.2 info.voice）。
+ * 纯函数：不读磁盘、不发请求；本机档案是否就绪由调用方注入 isLocalReady，
+ * 或在档案对象上给布尔 ready。主进程 desktop.cjs 的 pickVoice 负责真实文件检查，
+ * 这里提供可单测的选择顺序与医生可读现状描述，字段名与 info.voice 保持一致。
+ *
+ * 顺序：① 最近成功使用过的本机档案 → ② 本机已就绪的听写（sherpa-onnx / Qwen3-ASR）
+ * 与 DSH 本机听写 → ③ 已配置的厂商语音接口；全无返回 mode=null、ready=false。
+ */
+const VOICE_MODES = new Set(['local', 'dsh', 'api'])
+function voiceShortName(profile) {
+  return (
+    {
+      sensevoice: 'SenseVoice',
+      paraformer: 'Paraformer',
+      whisper: 'Whisper',
+      transducer: 'Zipformer',
+      'qwen3-asr': 'Qwen3-ASR',
+    }[profile?.modelType] ||
+    profile?.name ||
+    '本机听写'
+  )
+}
+function voiceLabel(mode, voice) {
+  if (mode === 'local') return '本机 · ' + voiceShortName(voice)
+  if (mode === 'dsh') return '本机 · SenseVoice'
+  if (mode === 'api') return '语音接口 · ' + (voice?.name || '已配置')
+  return '语音还没准备好'
+}
+function normalizeVoice(input = {}) {
+  const v = input && typeof input === 'object' ? input : {}
+  const mode = VOICE_MODES.has(v.mode) ? v.mode : null
+  const result = {
+    mode,
+    localProfileId: typeof v.localProfileId === 'string' ? v.localProfileId : '',
+    name: typeof v.name === 'string' ? v.name : '',
+    label: typeof v.label === 'string' && v.label.trim() ? v.label : voiceLabel(mode, v),
+    ready: v.ready === true,
+  }
+  if (typeof v.reason === 'string' && v.reason) result.reason = v.reason
+  return result
+}
+function selectVoiceChannel(input = {}) {
+  // 总控 info() 已给出 info.voice 时直接规范化返回，不重复判断。
+  if (input.voice && typeof input.voice === 'object' && Object.hasOwn(input.voice, 'mode'))
+    return normalizeVoice(input.voice)
+  const settings = input.settings && typeof input.settings === 'object' ? input.settings : {}
+  const cfg =
+    input.asr && typeof input.asr === 'object'
+      ? input.asr
+      : settings.asr && typeof settings.asr === 'object'
+        ? settings.asr
+        : Array.isArray(settings.localProfiles) || Array.isArray(settings.profiles)
+          ? settings
+          : {}
+  const locals = Array.isArray(cfg.localProfiles)
+    ? cfg.localProfiles
+    : Array.isArray(input.localProfiles)
+      ? input.localProfiles
+      : []
+  const apis = Array.isArray(cfg.profiles)
+    ? cfg.profiles
+    : Array.isArray(input.profiles)
+      ? input.profiles
+      : []
+  const lastId =
+    input.lastLocalProfileId ||
+    input.localProfileId ||
+    cfg.activeLocalProfileId ||
+    cfg.lastLocalProfileId ||
+    ''
+  const readyLocal = (profile) => {
+    if (!profile || typeof profile !== 'object') return false
+    if (typeof input.isLocalReady === 'function') {
+      try {
+        return input.isLocalReady(profile) === true
+      } catch {
+        return false
+      }
+    }
+    if (typeof profile.ready === 'boolean') return profile.ready
+    return input.localReady === true
+  }
+  // ① 最近成功使用过且仍就绪的本机档案。
+  const last = locals.find((p) => p.id === lastId && readyLocal(p))
+  // ② 任一就绪的本机听写档案（sherpa-onnx / Qwen3-ASR 等）。
+  const local = last || locals.find(readyLocal)
+  if (local) {
+    const name = local.name || voiceShortName(local)
+    return normalizeVoice({
+      mode: 'local',
+      localProfileId: local.id || '',
+      name,
+      label: '本机 · ' + voiceShortName(local),
+      ready: true,
+    })
+  }
+  // DSH 宿主自带的本机听写（连接状态由调用方注入）。
+  const dshReady =
+    input.dshReady === true ||
+    (input.connected && ['standby', 'ready'].includes(input.connected.speech))
+  if (dshReady)
+    return normalizeVoice({
+      mode: 'dsh',
+      localProfileId: '',
+      name: 'DSH 本机听写',
+      label: '本机 · SenseVoice',
+      ready: true,
+    })
+  // ③ 已配置地址和听写名称的厂商语音接口。
+  const activeApiId = input.activeProfileId || cfg.activeProfileId || ''
+  const api =
+    apis.find((p) => p.id === activeApiId && p.baseUrl && p.model) ||
+    apis.find((p) => p.baseUrl && p.model)
+  if (api)
+    return normalizeVoice({
+      mode: 'api',
+      localProfileId: api.id || '',
+      name: api.name || '语音接口',
+      label: '语音接口 · ' + (api.name || '已配置'),
+      ready: true,
+    })
+  // 全无：保留设置里的模式作为现状，但明确未就绪。
+  return normalizeVoice({
+    mode: VOICE_MODES.has(cfg.mode) ? cfg.mode : null,
+    localProfileId: '',
+    name: '',
+    label: '语音还没准备好',
+    ready: false,
+    reason: '语音还没准备好',
+  })
+}
+// 医生可读的一句话现状，不含“模型/引擎/识别”等开发口吻词。
+function describeVoice(voice) {
+  const v = normalizeVoice(voice || {})
+  if (v.ready) return '当前听写：' + v.label
+  return '当前还没有可用的听写方式，可先输入文字，或在设置中准备听写。'
+}
+// 薄封装：复用 settings.cjs 存储实例的只读 load()，不重复解析配置文件。
+function selectVoiceChannelFromSettings(store, options = {}) {
+  let settings = options.settings
+  if (!settings) {
+    if (typeof store?.load === 'function') {
+      try {
+        settings = store.load()
+      } catch {
+        settings = {}
+      }
+    } else {
+      settings = store && typeof store === 'object' ? store : {}
+    }
+  }
+  return selectVoiceChannel({ ...options, settings })
+}
+module.exports = {
+  extract,
+  buildPrompt,
+  normalizeModel,
+  splitTurns,
+  segments,
+  selectVoiceChannel,
+  selectVoiceChannelFromSettings,
+  describeVoice,
+  voiceShortName,
+}
