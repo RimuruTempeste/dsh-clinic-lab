@@ -73,20 +73,32 @@ function createVisualDriver({ target, remote, look, notify, wait = (ms) => new P
         notify({ key: item.key, undo })
         await wait(220)
         if (stop) throw Error('已停止。')
+        const before = state
         await remote({
-          op: 'fill', target, point: state.points[item.key], text: item.after,
+          op: 'fill', target, point: state.points[item.key], field: labels[item.key], text: item.after,
           clear: undo === true, system: true,
         })
         if (stop) throw Error('已停止，请核对最后一栏。')
         await wait(200)
         state = await inspect()
         if (state.blocked) throw Error(state.notice || '窗口上有弹窗，已停止。请核对最后一栏。')
-        if (!sameText(state.fields[item.key], item.after)) {
+        // Any other field that changed during this single write means the text
+        // landed in the wrong field (e.g. the click missed its target). Report
+        // it instead of only checking the field we meant to fill.
+        const strays = () => KEYS.filter((k) => k !== item.key && Object.hasOwn(before.fields, k) &&
+          Object.hasOwn(state.fields, k) && !sameText(state.fields[k], before.fields[k]))
+        if (!sameText(state.fields[item.key], item.after) || strays().length) {
           // One slow repaint is harmless; a real mismatch must still stop us.
           await wait(500)
           state = await inspect()
         }
         if (state.blocked) throw Error(state.notice || '窗口上有弹窗，已停止。请核对最后一栏。')
+        const changed = strays()
+        if (changed.length) {
+          const names = changed.map((k) => '「' + labels[k] + '」').join('、')
+          throw Error('回读发现' + names + '也被改动，文字可能填错了栏。已停止，请核对' + names +
+            '与「' + labels[item.key] + '」并勿重复输入。')
+        }
         if (!sameText(state.fields[item.key], item.after))
           throw Error('回读不一致，已停止。请核对「' + labels[item.key] + '」并勿重复输入。')
         written.push(item.key)

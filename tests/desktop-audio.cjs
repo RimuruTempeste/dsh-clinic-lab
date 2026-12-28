@@ -36,10 +36,18 @@ async function run() {
     for (let i = 0; i < 100 && !app.windows().some((w) => w.url().includes('/panel/index.html')); i++)
       await new Promise((r) => setTimeout(r, 50))
     const ui = app.windows().find((w) => w.url().includes('/panel/index.html'))
-    const sim = app.windows().find((w) => w.url().includes('/simulator/index.html'))
+    let sim = app.windows().find((w) => w.url().includes('/simulator/index.html'))
     ui.on('pageerror', (e) => console.error(e.message))
     ui.setDefaultTimeout(8000)
     await ui.waitForSelector('#draft-chief')
+    if (!sim) {
+      await ui.click('#target')
+      const opened = app.waitForEvent('window')
+      await ui.getByRole('button', { name: '内置模拟病历' }).click()
+      sim = await opened
+      await sim.waitForLoadState()
+      await ui.waitForFunction(() => document.getElementById('pid').textContent.includes('DEMO-001'))
+    }
     for (const file of args) {
       console.log(path.basename(file))
       await ui.setInputFiles('#audioFile', file)
@@ -58,6 +66,7 @@ async function run() {
       }))
       console.log(JSON.stringify(state))
       const expected = path.basename(file).startsWith('01_') ? ['chief', 'present'] : ['present']
+      // 未区分说话人的候选默认不勾选、不可填写，需逐栏“核对原话”确认后才会启用。
       assert.equal(state.fill, true)
       assert.equal(state.fields.filter(Boolean).length, expected.length)
       if (expected.includes('chief')) {

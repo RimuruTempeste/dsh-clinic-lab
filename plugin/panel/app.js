@@ -1,6 +1,12 @@
 'use strict'
-const $ = (id) => document.getElementById(id),
-  call = window.clinic.call
+// 契约 §3.2：所有主进程调用都经 window.clinic.call；缺失时优雅降级，不崩页面。
+const clinicApi = typeof window !== 'undefined' ? window.clinic : null
+const $ = (id) => document.getElementById(id)
+const has = (id) => !!$(id)
+const call = (key, arg) => {
+  if (clinicApi && typeof clinicApi.call === 'function') return clinicApi.call(key, arg)
+  return Promise.reject(Error('当前窗口暂不支持该操作，请在门诊听记浮窗中使用。'))
+}
 const icon = {
   mic: 'M9 5a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0z M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M9 22h6',
   pin: 'M9 3h6l-1 8 4 3v1H6v-1l4-3z M12 15v7 M7 3h10',
@@ -44,21 +50,182 @@ function line(...els) {
   return r
 }
 function status(text, error = false) {
-  $('status').textContent = text
-  $('status').classList.toggle('error', error)
+  const el = $('status')
+  if (el) {
+    el.textContent = cleanMainText(text)
+    el.classList.toggle('error', !!error)
+  }
+  // 主界面底栏状态点旁的文案（契约 §3.1 #stateText）。
+  const st = $('stateText')
+  if (st && text && sm.state !== 'writing') st.textContent = STATE_META[sm.state]?.text || ''
 }
 async function guard(f) {
   try {
     await f()
   } catch (e) {
-    status(e.message, true)
+    const message = humanError(e)
+    // 主流程错误进横幅，其余只落兼容状态行，避免弹窗。
+    if (sm.state === 'writing' || sm.state === 'organizing') showBanner(message, [{ text: '知道了', onClick: hideBanner }], true)
+    else status(message, true)
   }
 }
-const bind = (id, fn) => ($(id).onclick = () => guard(fn))
+const bind = (id, fn) => {
+  const el = $(id)
+  if (el) el.onclick = () => guard(fn)
+  return el
+}
+function bindEvent(id, type, fn, options) {
+  const el = $(id)
+  if (el) el.addEventListener(type, fn, options)
+  return el
+}
+function setText(id, text) {
+  const el = $(id)
+  if (el) el.textContent = text
+}
+function setHidden(id, hidden) {
+  const el = $(id)
+  if (el) el.hidden = !!hidden
+}
+// 主界面可见文案清洗：只用于 banner/toast/状态行/卡片证据等主面板出口，
+// 不用于问诊原文、设置、参考书等二级页（那里保留完整技术叫法）。
+// 左侧必须是契约 §5 禁用词本身（正则字面量，静态文案扫描会跳过正则）；
+// 右侧替换词只允许医生口吻，且自身不得包含任何禁用词。顺序：先长短语，后单字词。
+const MAIN_WORD_REPLACE = [
+  [/\bAgent\b/gi, '智能工具'],
+  [/\bAI\s*提取\b/g, '整理草稿'],
+  [/\bAI\b/g, '智能'],
+  [/结构化/g, '整理好的'],
+  [/抽取/g, '整理'],
+  [/字段/g, '栏目'],
+  [/校验/g, '核对'],
+  [/回填/g, '填入'],
+  [/快照/g, '当时记录'],
+  [/偏移/g, '位置变化'],
+  [/链路/g, '流程'],
+  [/降级/g, '备用方式'],
+  [/引擎/g, '听写方式'],
+  [/契约/g, '约定'],
+  [/会话/g, '当前窗口'],
+  [/归档/g, '保存'],
+  [/审核/g, '核对'],
+  [/病例库/g, '病历资料'],
+  [/模型/g, '整理服务'],
+  [/置信度/g, '把握程度'],
+  [/\bprompt\b/gi, '提示词'],
+  [/\btoken\b/gi, '操作凭证'],
+  [/助手/g, '门诊听记'],
+  [/说话人/g, '说话的人'],
+  [/文字纠错/g, '文字核对'],
+  [/纠错/g, '核对'],
+  [/重新识别/g, '重新听写'],
+  [/识别/g, '听写'],
+  [/选择窗口/g, '选择填写位置'],
+  [/开始录音/g, '开始问诊'],
+  [/载入示例/g, '载入演示'],
+  [/病历上预览/g, '在病历上查看'],
+  [/生成草稿/g, '整理草稿'],
+  [/确认填写/g, '确认写入'],
+  [/撤销填写/g, '撤销写入'],
+]
+function cleanMainText(value) {
+  let out = String(value ?? '')
+  for (const [re, to] of MAIN_WORD_REPLACE) out = out.replace(re, to)
+  return out
+}
+// 技术错误统一转换成人话，不把堆栈/错误码直接糊给医生（契约 §5）。
+function humanError(e) {
+  const raw = String(e?.message || e || '').trim()
+  if (!raw) return '刚才没有完成，请再试一次。'
+  if (/解锁|Windows 桌面/i.test(raw)) return '请先解锁 Windows 桌面，再试一次。'
+  if (/这段录音打不开|录音打不开|decode|EncodingError|Unable to decode/i.test(raw))
+    return '这段录音打不开，可以换成 m4a、mp3 或 wav 再试'
+  if (/只读预览|切回编辑/i.test(raw)) return '先把门诊病历切回编辑，再写入。'
+  if (/FOREGROUND_REQUIRED|切到前台|到最前面|置前/i.test(raw))
+    return '请点一下门诊病历窗口，让它到最前面再试。'
+  if (/DSH 打开|cua_run_code|电脑操作/i.test(raw))
+    return '要用电脑操作填写门诊病历，请从 DSH 打开门诊听记'
+  if (/超时|timed out/i.test(raw)) return '这一步等得太久，已停下。可以再试一次，或先查看原文。'
+  if (/权限|permission|mic/i.test(raw)) return '还没有获得麦克风权限。可以在系统设置里允许，或先用文字输入。'
+  if (/未配置|不可用|未就绪|没有可用|未设置/i.test(raw)) return '语音还没准备好，可以先输入文字，或点「去准备」。'
+  if (/目标已变化|患者已经切换|门诊号|患者不一致/i.test(raw)) return '工作站的患者或病历有变化，请点「新接诊」后再写入。'
+  if (/回读不一致|原文发生变化|焦点/i.test(raw)) return '写入时病历内容有变化，已停下；已写入的栏可以撤销。'
+  if (/已被修改|人工编辑|保护人工/i.test(raw)) return '写入后内容有改动，已保护人工修改，不能整批撤销。'
+  if (/弹窗|dialog/i.test(raw)) return '病历上有弹窗，请先关闭后再继续。'
+  if (/网络|fetch|network|ENOTFOUND|ECONN/i.test(raw)) return '网络或语音服务没有连上，请检查后再试。'
+  // 主进程返回的中文业务提示本身可直接展示；英文技术前缀剥掉。
+  return raw.replace(/^Error:\s*/, '').slice(0, 160)
+}
+// 行内横幅（#stateBanner）：支持一个主操作 + 额外操作，全部 textContent 构建。
+let bannerActions = []
+function showBanner(message, actions = [], error = false) {
+  const box = $('stateBanner')
+  if (!box) {
+    status(message, error)
+    return
+  }
+  box.hidden = false
+  box.classList.toggle('error', !!error)
+  box.classList.toggle('is-yield', !!sm.yielding)
+  const text = $('stateBannerText')
+  if (text) text.textContent = cleanMainText(message)
+  const actionRoot = $('stateBannerAction')?.parentElement || box
+  // 清掉旧的额外操作（保留 #stateBannerAction 节点本身）。
+  for (const node of [...actionRoot.querySelectorAll('[data-banner-extra]')]) node.remove()
+  const primary = $('stateBannerAction')
+  bannerActions = actions || []
+  if (primary) {
+    const first = bannerActions[0]
+    primary.hidden = !first
+    if (first) {
+      primary.textContent = first.text
+      primary.onclick = () => guard(first.onClick)
+    }
+  }
+  for (const act of bannerActions.slice(1)) {
+    const b = make('button', act.text, 'link banner-extra')
+    b.dataset.bannerExtra = '1'
+    b.onclick = () => guard(act.onClick)
+    actionRoot.append(b)
+  }
+}
+function hideBanner() {
+  const box = $('stateBanner')
+  if (box) box.hidden = true
+  bannerActions = []
+}
+let toastTimer = 0
+function showToast(message, actionText, onAction, duration = 10000) {
+  const toast = $('toast')
+  if (!toast) {
+    status(message)
+    return
+  }
+  $('toastText').textContent = cleanMainText(message)
+  const action = $('toastAction')
+  if (action) {
+    action.hidden = !actionText
+    if (actionText) {
+      action.textContent = actionText
+      action.onclick = () => {
+        hideToast()
+        guard(onAction)
+      }
+    }
+  }
+  toast.hidden = false
+  clearTimeout(toastTimer)
+  if (duration > 0) toastTimer = setTimeout(hideToast, duration)
+}
+function hideToast() {
+  const toast = $('toast')
+  if (toast) toast.hidden = true
+  clearTimeout(toastTimer)
+}
 function modal(title, content, actions = []) {
   const d = $('modal')
   if (d.open) d.close()
-  d.classList.remove('settings-modal', 'help-modal')
+  d.classList.remove('settings-modal', 'help-modal', 'bind-modal')
   d.querySelector('h3').textContent = title
   $('detail').replaceChildren(...content)
   $('choices').replaceChildren(...actions)
@@ -93,15 +260,84 @@ function selector(options, value) {
   el.value = value
   return el
 }
+let currentTab = 'draft'
+// 新结构下 #notes/#books 是 #secondary 内的 section；tab 只负责打开二级页/返回，
+// 不再全局切换页面所有 section（A 的 index.html 已明确该行为废弃）。
 function tab(id) {
-  for (const el of document.querySelectorAll('section')) el.hidden = el.id !== id
-  for (const b of document.querySelectorAll('[data-tab]')) b.classList.toggle('active', b.dataset.tab === id)
-  document.querySelector('main').scrollTop = 0
+  if (id === 'notes' || id === 'books') {
+    openSecondary(id)
+    return
+  }
+  closeSecondary()
 }
-for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => tab(b.dataset.tab)
+for (const b of document.querySelectorAll('[data-tab]'))
+  b.addEventListener('click', () => tab(b.dataset.tab))
+// ===== 契约 §1 自动状态机：#shell[data-state] 仅 7 态，转换只走 setState =====
+const STATE_META = {
+  idle: { text: '待命' },
+  listening: { text: '正在听' },
+  organizing: { text: '整理中' },
+  ready: { text: '待写入' },
+  writing: { text: '正在写' },
+  written: { text: '已写入' },
+  error: { text: '出错' },
+}
+// 允许的主状态迁移（幂等守卫也在 setState 内）。
+const TRANSITIONS = {
+  boot: ['idle'],
+  idle: ['listening', 'organizing', 'error', 'ready'],
+  listening: ['organizing', 'idle', 'error'],
+  organizing: ['ready', 'error', 'idle'],
+  ready: ['writing', 'idle', 'error', 'organizing'],
+  writing: ['written', 'ready', 'error'],
+  written: ['ready', 'idle', 'writing'],
+  error: ['idle', 'listening', 'organizing', 'ready', 'writing'],
+}
+const sm = {
+  state: 'idle',
+  paused: false, // 仅 listening 下暂停
+  patientChanged: false, // 工作站切了患者且本次有内容
+  draftVisit: '', // 本次草稿绑定的门诊号
+  voiceIssue: false, // 语音未就绪行内提示，不改主状态
+  yielding: false, // 写入中让位给医生，不改变 writing
+  voice: null, // info.voice 真实栏目
+  userStop: false, // 本次 writing 是否用户主动停止
+  organizeEpoch: 0, // 取消过期整理
+  writeSeq: 0,
+  lastWrite: null, // {visit, token, count}
+  writeProgress: { index: 0, total: 0, count: 0, message: '' },
+  writeKey: '',
+  boundAt: 0,
+  targetError: '',
+}
+function setState(next, patch = {}, reason = '') {
+  const from = sm.state
+  if (next !== from) {
+    const allowed = TRANSITIONS[from] || []
+    if (!allowed.includes(next) && next !== 'idle') {
+      // 兜底：非法迁移不抛错，记录后仍渲染，避免界面卡死。
+      console.warn?.('非法状态迁移', from, '->', next, reason)
+    }
+    sm.state = next
+  }
+  Object.assign(sm, patch)
+  // 兼容旧业务函数读取的顶层变量。
+  busy = next === 'writing'
+  active = next === 'listening'
+  paused = !!sm.paused && next === 'listening'
+  draftVisit = sm.draftVisit
+  render()
+  if (from !== next) {
+    if (next === 'ready') schedulePreview()
+    else if (from === 'ready') clearPreview()
+  }
+  return sm.state
+}
+
+// ===== 兼容旧业务函数的运行时变量（底层调用保持不变） =====
 let info,
-  state,
-  bound,
+  state, // 工作站当前快照（inspect）
+  bound, // 本次绑定快照
   draft,
   selecting = false,
   draftVisit = '',
@@ -111,7 +347,9 @@ let info,
   busy = false,
   locked = false,
   manual = new Set(),
-  excluded = new Set(),
+  excluded = new Set(), // 旧勾选集合，与 ignored 同步
+  ignored = new Set(), // 契约 §1.3 点「忽略」本次不写的栏
+  confirmed = new Set(), // 在「看原话」中确认解除标黄的栏
   revision = 0
 let active = false,
   paused = false,
@@ -125,8 +363,37 @@ let nextId = 1,
   encounterEpoch = 0,
   extracting = false,
   fieldVersion = 0
+let importJob = null,
+  importSeq = 0,
+  filePicking = false
+function showTargetNotice(text, { retry = false, simulator = false } = {}) {
+  sm.targetError = text || ''
+  const box = $('targetNotice')
+  if (!box) {
+    if (text && sm.state === 'idle') showBanner(text, [], false)
+    return
+  }
+  box.hidden = !text
+  setText('targetNoticeText', text || '')
+  setHidden('targetNoticeRetry', !retry)
+  setHidden('targetNoticeSim', !simulator)
+}
+function hideTargetNotice() {
+  sm.targetError = ''
+  setHidden('targetNotice', true)
+}
+function targetErrorText(error) {
+  const raw = String(error?.message || error || '').replace(/^Error:\s*/, '').trim()
+  if (/只读预览|切回编辑/.test(raw)) return '先把门诊病历切回编辑，再写入。'
+  if (/还没有找到|没有找到门诊病历/.test(raw)) return '还没有找到门诊病历程序，先用内置模拟病历。'
+  if (/解锁|sessionLocked/i.test(raw)) return '请先解锁 Windows 桌面，再试一次。'
+  if (/DSH|电脑操作|cua_run_code|标准模式|独立服务/i.test(raw))
+    return '要用电脑操作填写门诊病历，请从 DSH 打开门诊听记'
+  if (/超时|窗口|关闭|不可见|准备/.test(raw)) return raw.slice(0, 120)
+  return '门诊病历还没准备好，请再试一次。'
+}
 const acceptedSources = new Map()
-const tentative = new Set()
+const tentative = new Set() // 拿不准且未确认的栏（渲染标黄）
 let extractionError = ''
 const controls = {},
   sourceText = () =>
@@ -153,168 +420,516 @@ function segmentsForReview() {
 }
 const fieldValues = () => Object.fromEntries(Object.entries(controls).map(([key, v]) => [key, v.box.value]))
 function clearReview() {
-  $('review').hidden = true
-  $('review').replaceChildren()
+  const review = $('review')
+  if (review) {
+    review.hidden = true
+    review.replaceChildren()
+  }
+}
+// 契约 §1.3：草稿非空 && 不拿不准 && 未忽略 && 病历该栏为空。
+// uncertain 来源：①来源含 role==='未区分'；②draft.pending 家属/核对/歧义/待确认/冲突；
+// ③draft.uncertain[key]/lowConfidence 为 true（D 侧栏目，缺失时按 false 兼容）。
+function pendingKeyMap() {
+  const map = new Map()
+  for (const p of draft?.pending || []) {
+    const keys = new Set()
+    if (Array.isArray(p.keys)) p.keys.forEach((k) => keys.add(k))
+    else if (p.key) keys.add(p.key)
+    if (!keys.size && Array.isArray(p.sources)) {
+      const ids = new Set(p.sources.map((s) => s.id))
+      for (const k of Object.keys(draft?.sources || {}))
+        if ((draft.sources[k] || []).some((s) => ids.has(s.id))) keys.add(k)
+    }
+    const bad = p.kind === '家属' || /核对|歧义|待确认|冲突/.test(p.reason || '')
+    if (bad) for (const k of keys) map.set(k, p)
+  }
+  return map
+}
+function isUncertain(key) {
+  if (!draft) return false
+  if (draft.uncertain?.[key] === true || draft.lowConfidence?.[key] === true) return true
+  if ((draft.sources?.[key] || []).some((s) => s.role === '未区分')) return true
+  if (pendingKeyMap().has(key)) return true
+  return false
+}
+function recomputeFlags() {
+  tentative.clear()
+  if (!draft) return
+  for (const key of Object.keys(info?.labels || {})) {
+    const value = controls[key]?.box?.value ?? draft.fields?.[key] ?? ''
+    if (!String(value).trim()) continue
+    if (ignored.has(key) || confirmed.has(key)) continue
+    if (isUncertain(key)) tentative.add(key)
+  }
 }
 function chosen() {
-  return Object.fromEntries(
-    Object.entries(controls)
-      .filter(([k, v]) => !tentative.has(k) && v.check.checked && v.box.value.trim() && !state.fields[k])
-      .map(([k, v]) => [k, v.box.value.trim()]),
-  )
-}
-function update() {
-  if (!info) return
-  locked = state.source === 'dom' && !!state.id && state.id !== bound.id
-  const scene = [state.name, state.id].filter(Boolean).join('  ·  ')
-  $('pid').textContent =
-    state.source === 'none'
-      ? '独立草稿'
-      : state.source === 'dom'
-        ? bound.id ? bound.name + '  ·  ' + bound.id : '内置模拟病历'
-        : scene || state.title || '已选窗口'
-  $('pid').title = state.title || '尚未连接病历'
-  $('target').textContent = state.source === 'none' ? '选择窗口' : '更换窗口'
-  $('target').disabled = busy || working()
-  $('previewLabel').hidden = state.source !== 'dom'
-  $('refresh').hidden = state.source !== 'cua'
-  $('refresh').disabled = busy || working()
-  $('mismatch').hidden = !locked
-  $('mismatch').textContent =
-    '当前工作站已切换至 ' + state.id + '。请切回 ' + bound.id + '，或点「新接诊」清空并重新绑定。'
-  for (const [k, v] of Object.entries(controls)) {
-    v.check.disabled = missing(k) || !v.box.value.trim() || !!state.fields[k] || locked || extracting
-    v.row.classList.toggle('filled', !!v.box.value.trim())
-    const review = tentative.has(k) && !!v.box.value.trim()
-    v.row.classList.toggle('tentative', review)
-    v.check.checked = !v.check.disabled && !excluded.has(k) && !review
-    v.source.textContent = review ? '核对原话' : '查看原话'
-    v.caption.textContent =
-      info.labels[k] +
-      (missing(k) ? ' · 未识别' : state.fields[k] && !locked
-        ? state.fields[k] === v.box.value
-          ? ' · 已填'
-          : ' · 已有原文'
-        : review
-          ? ' · 待核对'
-          : manual.has(k)
-            ? acceptedSources.has(k)
-              ? ' · 已核对'
-              : ' · 手改'
-            : '')
-    v.source.hidden = !review && !(acceptedSources.has(k) || draft?.sources[k]?.length)
+  const out = {}
+  if (!draft || !info) return out
+  const wsFields = state?.fields || {}
+  for (const key of Object.keys(info.labels)) {
+    const value = (controls[key]?.box?.value ?? draft.fields?.[key] ?? '').trim()
+    if (!value) continue
+    if (ignored.has(key) || excluded.has(key)) continue
+    if (tentative.has(key) && !confirmed.has(key)) continue
+    if (isUncertain(key) && !confirmed.has(key)) continue
+    if (wsFields[key]) continue // 病历该栏已有内容：跳过不覆盖
+    out[key] = value
   }
-  const sel = Object.keys(chosen()).length
-  $('fill').classList.toggle('stop', busy)
-  $('fill').textContent = busy ? '停止填写  ·  Esc' : sel ? '确认填写  ' + sel + ' 项' : '确认填写'
-  if (!busy && state.source === 'none') $('fill').textContent = '选择窗口后填写'
-  $('fill').disabled = !busy && (working() || (state.source !== 'none' && (!sel || locked || state.blocked || !$('script').hidden)))
-  $('undo').disabled = !state.undo || locked || state.blocked || busy || working()
+  return out
+}
+function visitLocked() {
+  return !!(sm.draftVisit && state?.source === 'dom' && state.id && sm.draftVisit !== state.id) || !!sm.patientChanged
+}
+function skippedExisting() {
+  const wsFields = state?.fields || {}
+  return Object.keys(info?.labels || {}).filter((k) => (wsFields[k] || '').trim())
+}
+// 兼容旧调用名：所有渲染统一走 render()（状态机单一渲染出口）。
+function update() {
+  render()
+}
+function render() {
+  if (!info) return
+  // 患者不一致（契约 §1.1 patientChanged / draftVisit）。
+  locked = !!state && state.source === 'dom' && !!state.id && !!bound?.id && state.id !== bound.id
+  if (state?.source === 'dom' && state.id && bound?.id && state.id !== bound.id && (turns.length || draft))
+    sm.patientChanged = true
+  if (!state) return
+  const shell = $('shell')
+  if (shell) {
+    shell.dataset.state = sm.state
+    shell.dataset.paused = sm.paused ? 'true' : 'false'
+  }
+  const meta = STATE_META[sm.state] || STATE_META.idle
+  if (sm.state === 'writing' && sm.writeProgress.total) {
+    const order = Object.keys(info?.labels || {})
+    const byKey = order.indexOf(sm.writeKey)
+    const cur =
+      byKey >= 0
+        ? byKey + 1
+        : Math.min(sm.writeProgress.count || sm.writeProgress.index + 1, sm.writeProgress.total)
+    setText('stateText', '正在写入 ' + cur + ' / ' + sm.writeProgress.total + ' 栏')
+  } else {
+    setText('stateText', meta.text)
+  }
+  const dot = $('stateDot')
+  if (dot) dot.dataset.state = sm.state
+  // 顶栏患者。
+  const pid = $('pid')
+  if (pid) {
+    if (state.source === 'none') pid.textContent = '独立草稿'
+    else if (state.source === 'dom')
+      pid.textContent = bound?.id ? (bound.name ? bound.name + ' · ' : '') + bound.id : '内置模拟病历'
+    else pid.textContent = [state.name, state.id, state.title].filter(Boolean).join(' · ') || '已选窗口'
+    pid.title = state.title || '当前工作站'
+  }
+  const targetPill = $('targetPill')
+  if (targetPill) {
+    const targetLabel =
+      state.source === 'cua' ? '写入：门诊病历' : state.source === 'dom' ? '写入：内置模拟病历' : '未绑定病历'
+    targetPill.textContent = targetLabel
+    targetPill.title =
+      state.source === 'cua'
+        ? '写入位置：门诊病历'
+        : state.source === 'dom'
+          ? '写入位置：内置模拟病历'
+          : '还没有绑定病历窗口'
+  }
+  setHidden('importRow', !(sm.state === 'idle' && !importJob))
+  const mismatchActive = sm.patientChanged || !!(sm.draftVisit && state.id && sm.draftVisit !== state.id)
+  // 写完后顶栏也保留「新接诊」：下一位患者必须显式点它，底栏主按钮只做同一患者的「再次填入」。
+  setHidden('newPatient', !((mismatchActive || sm.state === 'written') && sm.state !== 'writing'))
+  // 患者不一致行内说明（#mismatch）。
+  const mismatch = $('mismatch')
+  if (mismatch) {
+    const visitMismatch = sm.draftVisit && state.id && sm.draftVisit !== state.id
+    const changed = sm.patientChanged && state.source === 'dom'
+    if ((visitMismatch || changed) && sm.state !== 'writing') {
+      mismatch.hidden = false
+      mismatch.textContent = visitMismatch
+        ? '当前工作站是 ' + state.id + '，本次问诊属于 ' + sm.draftVisit + '，不能写入。请点「新接诊」。'
+        : '工作站已切换到 ' + state.id + '，请点「新接诊」清空本次并绑定新患者。'
+    } else mismatch.hidden = true
+  }
+  // 语音未就绪：行内提示，不阻塞文字输入（契约 §1.1 voiceIssue）。
+  // 节点为 index.html 静态结构（#voiceNoticeText + #voiceSetup），只改显隐与文案。
+  const voiceNotice = $('voiceNotice')
+  const voiceReadyNow = !!sm.voice?.ready
+  sm.voiceIssue = !voiceReadyNow
+  if (voiceNotice) {
+    voiceNotice.hidden = voiceReadyNow || sm.state === 'listening'
+    const voiceText = $('voiceNoticeText')
+    if (voiceText) voiceText.textContent = '语音还没准备好'
+    const setup = $('voiceSetup')
+    if (setup) setup.hidden = false
+  }
+  // 草稿卡（六栏：主诉、现病史、既往史、过敏史、体格检查、辅助检查结果）。
+  renderCards()
+  // 底栏主按钮（契约 §1 主路径 3 步）。
+  renderRecordButton()
+  const undoBtn = $('undo')
+  if (undoBtn) {
+    undoBtn.disabled = !(sm.lastWrite && !busy && (sm.state === 'ready' || sm.state === 'written'))
+    undoBtn.textContent = '撤销'
+  }
+  const pauseBtn = $('pause')
+  if (pauseBtn) {
+    pauseBtn.hidden = sm.state !== 'listening'
+    pauseBtn.textContent = sm.paused ? '继续' : '暂停'
+  }
+  const importCancel = $('importCancel')
+  if (importCancel) importCancel.hidden = !(importJob && !importJob.finished)
+  // 字幕带。
+  renderCaption()
+  // 兼容隐藏节点 #count / #summary / #status。
   const total = Object.values(controls).filter((v) => v.box.value.trim()).length
-  const pending = [...tentative].filter((k) => controls[k].box.value.trim()).length
-  $('count').textContent = total + '/6'
+  setText('count', total + '/6')
   const summary = $('summary')
-  summary.textContent =
-    extractionError ||
-    (pending
-      ? pending + ' 栏待核对。点「核对原话」确认是患者本人的情况，确认后才能填写。'
-      : turns.length && !total && !extracting
-        ? '尚未提取到可用内容。请在问诊原文中核对文字和角色，或手动补录。'
-        : '')
-  summary.hidden = !summary.textContent
-  $('miniText').textContent = active ? (paused ? '已暂停' : '录音中') : busy ? '填写中' : '门诊听记'
-  $('miniTime').textContent = $('time').textContent
-  $('pause').hidden = !active
-  $('pause').textContent = paused ? '继续' : '暂停'
-  $('record').disabled = !active && (busy || working() || locked || !$('script').hidden)
-  $('demo').disabled = $('upload').disabled = busy || working() || locked
-  $('new').disabled = busy || working()
-  $('settings').disabled = busy || working()
-  $('edit').disabled = $('addLine').disabled = $('extract').disabled = busy || working()
-  $('ai').disabled = !info.model || !turns.length || working() || busy || locked
-  $('aiDraft').hidden = !turns.some((t) => t.text.trim())
-  $('aiDraft').disabled = working() || busy || locked || !$('script').hidden
-  $('aiDraft').textContent = info.model ? 'AI 提取' : '配置 AI'
-  $('proofread').disabled = working() || busy || locked || (info.model && !turns.some((t) => t.text.trim()))
-  $('proofread').textContent = info.model ? '文字纠错' : '配置文字纠错'
-  $('corrections').inert = busy || working() || locked
-  $('ghost').disabled = busy || locked || state.blocked
-  $('fields').inert = $('turns').inert = busy
+  if (summary) {
+    const pending = [...tentative].filter((k) => controls[k]?.box.value.trim()).length
+    summary.textContent = cleanMainText(
+      extractionError ||
+        (pending
+          ? pending + ' 栏拿不准，点卡片里的「看原话」核对后再写入。'
+          : turns.length && !total && !extracting
+            ? '还没有整理出可用内容，可以在问诊原文里核对，或直接输入文字。'
+            : ''),
+    )
+    summary.hidden = !summary.textContent
+  }
+  setText('miniText', active ? (paused ? '已暂停' : '正在听') : busy ? '正在写入' : '门诊听记')
+  setText('miniTime', $('time')?.textContent || clock(seconds))
+  // 二级页/抽屉里的旧控件状态（存在才更新）。
+  const setDisabled = (id, value) => {
+    const el = $(id)
+    if (el) el.disabled = value
+  }
+  setDisabled('edit', busy || working())
+  setDisabled('addLine', busy || working())
+  setDisabled('extract', busy || working())
+  setDisabled('proofread', busy || working() || !turns.some((t) => t.text.trim()))
+  setDisabled('ai', busy || working() || !turns.length)
+  setDisabled('library', busy)
+  const corrections = $('corrections')
+  if (corrections) corrections.inert = busy || working()
+  const fieldsRoot = $('fields')
+  if (fieldsRoot) fieldsRoot.inert = busy
+  const turnsRoot = $('turns')
+  if (turnsRoot) turnsRoot.inert = busy
+}
+function renderRecordButton() {
+  const btn = $('record')
+  if (!btn) return
+  btn.classList.toggle('hot', sm.state === 'listening' || sm.state === 'writing')
+  btn.classList.remove('stop')
+  let label = '开始问诊'
+  let disabled = false
+  let iconName = 'mic'
+  switch (sm.state) {
+    case 'idle':
+      label = '开始问诊'
+      break
+    case 'listening':
+      label = '结束问诊'
+      iconName = 'stop'
+      break
+    case 'organizing':
+      label = '整理中…'
+      disabled = true
+      break
+    case 'ready': {
+      const n = Object.keys(chosen()).length
+      const blockedPatient = visitLocked()
+      label = blockedPatient ? '先点新接诊' : n ? '写入病历' : '暂无可写入的栏'
+      disabled = blockedPatient || n === 0
+      iconName = 'check'
+      break
+    }
+    case 'writing':
+      label = sm.yielding ? '已让位 · 点此停止' : '停止写入'
+      iconName = 'stop'
+      break
+    case 'written': {
+      // 写完默认留在同一患者，可再次填入；换下一位走顶栏/抽屉的「新接诊」。
+      const blockedPatient = visitLocked()
+      label = blockedPatient ? '先点新接诊' : '再次填入'
+      disabled = blockedPatient
+      iconName = 'check'
+      break
+    }
+    case 'error':
+      label = '重新开始'
+      iconName = 'mic'
+      break
+  }
+  btn.disabled = disabled
+  btn.dataset.state = sm.state
+  decorate(btn, iconName, label)
+}
+function renderCaption() {
+  const text = $('captionText')
+  if (!text) return
+  text.replaceChildren()
+  if (importJob && !importJob.finished) {
+    const C = window.ClinicAudioImport
+    if (importJob.phase === 'decoding') {
+      text.textContent = '正在准备录音…'
+    } else if (C && importJob.totalSeconds > 0) {
+      text.textContent = C.formatProgress(importJob.heardSeconds, importJob.totalSeconds)
+    } else {
+      text.textContent = '正在听写…'
+    }
+    const cancel = $('importCancel')
+    if (cancel) cancel.hidden = false
+    const summary = $('captionSummary')
+    if (summary) summary.hidden = true
+    return
+  }
+  if (sm.state === 'listening') {
+    const recent = turns.filter((t) => t.text?.trim()).slice(-2)
+    if (!recent.length) {
+      text.textContent = sm.paused ? '已暂停，点「继续」恢复' : '正在听，停顿后会自动整理…'
+    } else {
+      for (const t of recent) {
+        const line = make('span', undefined, 'caption-line')
+        line.style.display = 'block'
+        const role = captionRole(t.role)
+        if (role) line.append(make('b', role + '：'))
+        line.append(make('span', t.text))
+        text.append(line)
+      }
+    }
+  } else if (sm.state === 'organizing') {
+    text.textContent = '正在整理本次问诊…'
+  } else if (sm.state === 'ready' || sm.state === 'writing' || sm.state === 'written') {
+    text.textContent = '本次问诊 ' + clock(seconds) + '，可点右侧查看原文。'
+  } else if (sm.state === 'error') {
+    text.textContent = '这次没有完成，可以重试或直接输入文字。'
+  } else {
+    text.textContent = '问诊时，这里会显示最近两句话'
+  }
+  // #captionSummary 是静态 <button>：结束后作为「查看原文」入口。
+  const summary = $('captionSummary')
+  if (summary) {
+    const show = sm.state === 'ready' || sm.state === 'writing' || sm.state === 'written'
+    summary.hidden = !show
+    if (show) summary.textContent = '本次问诊 ' + clock(seconds) + ' · 查看原文'
+  }
+}
+function captionRole(role) {
+  // 主界面字幕带不出现“发言者”等词；未区分时不加前缀。
+  return role === '未区分' ? '' : role || ''
+}
+// 六张 .card[data-key] 由 index.html 静态提供（Owner A），这里只做绑定，绝不动态创建。
+function ensureCard(key) {
+  const root = $('fields')
+  if (!root) return null
+  const card = root.querySelector('.card[data-key="' + key + '"]')
+  if (!card) return null
+  const box = card.querySelector('textarea') || $('draft-' + key)
+  const evidence = card.querySelector('details.evidence')
+  const evidenceBody = card.querySelector('.evidence-body')
+  const uncertainBar = card.querySelector('.uncertain-bar')
+  const existingTag = card.querySelector('.existing-tag')
+  const original = uncertainBar?.querySelector('[data-action="original"]')
+  const ignore = uncertainBar?.querySelector('[data-action="ignore"]')
+  return { card, box, evidence, evidenceBody, uncertainBar, existingTag, original, ignore }
 }
 function renderFields() {
-  for (const [k, label] of Object.entries(info.labels)) {
-    const row = make('div', undefined, 'field')
-    const check = make('input'),
-      caption = make('b', label),
-      box = make('textarea')
-    box.rows = 1
-    box.maxLength = 3000
-    box.placeholder = '未提及'
-    box.setAttribute('aria-label', label + '草稿')
-    box.id = 'draft-' + k
-    check.type = 'checkbox'
-    check.setAttribute('aria-label', '填写' + label)
-    const source = button('查看原话', () => evidence(k))
-    row.append(check, caption, source, box)
-    controls[k] = { box, check, caption, row, source }
-    check.onchange = () => {
-      if (check.checked && tentative.has(k)) {
-        check.checked = false
-        evidence(k)
-        return
-      }
-      if (check.checked) excluded.delete(k)
-      else excluded.add(k)
-      changed()
+  if (!$('fields') || !info) return
+  for (const [key] of Object.entries(info.labels)) {
+    const ref = ensureCard(key)
+    if (!ref) continue
+    controls[key] = ref
+    const { card, box, evidence } = ref
+    if (box && !box._bound) {
+      box._bound = true
+      box.addEventListener('input', () => {
+        fieldVersion++
+        manual.add(key)
+        acceptedSources.delete(key)
+        clearReview()
+        changed()
+      })
     }
-    box.oninput = () => {
-      fieldVersion++
-      manual.add(k)
-      acceptedSources.delete(k)
-      clearReview()
-      changed()
-      status('已保留手动修改，请核对后再填写。')
+    if (evidence && !evidence._bound) {
+      evidence._bound = true
+      evidence.addEventListener('toggle', () => {
+        if (evidence.open) renderEvidence(key)
+      })
     }
-    $('fields').append(row)
+    if (!card._delegated) {
+      card._delegated = true
+      card.addEventListener('click', (e) => {
+        const actionEl = e.target.closest?.('[data-action]')
+        if (!actionEl || !card.contains(actionEl)) return
+        if (actionEl.dataset.action === 'confirm') confirmKey(key)
+        if (actionEl.dataset.action === 'original') openEvidence(key)
+        if (actionEl.dataset.action === 'ignore') ignoreKey(key)
+      })
+      // 静态按钮原生支持 Enter/Space；只给 span[role=button] 补键盘。
+      card.addEventListener('keydown', (e) => {
+        const actionEl = e.target.closest?.('[data-action]')
+        if (!actionEl || actionEl.tagName === 'BUTTON') return
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          if (actionEl.dataset.action === 'confirm') confirmKey(key)
+          if (actionEl.dataset.action === 'original') openEvidence(key)
+          if (actionEl.dataset.action === 'ignore') ignoreKey(key)
+        }
+      })
+    }
   }
+  renderCards()
+}
+function renderCards() {
+  if (!info || !$('fields')) return
+  for (const [key, label] of Object.entries(info.labels)) {
+    const ref = controls[key] || ensureCard(key)
+    controls[key] = ref
+    const { card, box, evidence, evidenceBody, uncertainBar, existingTag } = ref
+    const wsValue = state?.fields?.[key] || ''
+    const draftValue = draft?.fields?.[key] || ''
+    if (box && document.activeElement !== box && !manual.has(key)) box.value = draftValue
+    const filled = !!(box?.value || '').trim()
+    card.classList.toggle('filled', filled)
+    card.classList.toggle('existing', !!wsValue.trim())
+    if (existingTag) existingTag.hidden = !wsValue.trim()
+    const uncertain = tentative.has(key) && filled && !confirmed.has(key) && !ignored.has(key)
+    card.classList.toggle('is-uncertain', uncertain)
+    if (uncertainBar) uncertainBar.hidden = !uncertain
+    const writingThis = sm.state === 'writing' && sm.writeKey === key
+    card.classList.toggle('is-writing', writingThis)
+    box?.classList.toggle('clinic-writing', writingThis)
+    if (evidence?.open && evidenceBody) renderEvidence(key)
+  }
+}
+function renderEvidence(key) {
+  const ref = controls[key]
+  if (!ref?.evidenceBody) return
+  const sources = acceptedSources.get(key) || draft?.sources?.[key] || []
+  const nodes = sourceNodes(sources)
+  if (tentative.has(key) && !confirmed.has(key)) {
+    const confirm = make('span', '确认无误', 'evidence-confirm')
+    confirm.setAttribute('role', 'button')
+    confirm.tabIndex = 0
+    const doConfirm = () => confirmKey(key)
+    confirm.addEventListener('click', doConfirm)
+    confirm.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        doConfirm()
+      }
+    })
+    nodes.unshift(make('p', '这一栏还没分清是谁说的，请对照原话确认。', 'sub'), confirm)
+  }
+  if (!sources.length && !nodes.length) nodes.push(make('p', '暂无原话依据，可在「问诊原文」里核对或直接输入。', 'sub'))
+  ref.evidenceBody.replaceChildren(...nodes)
+}
+function openEvidence(key) {
+  const ref = controls[key]
+  if (!ref) return
+  if (ref.evidence) {
+    ref.evidence.open = true
+    renderEvidence(key)
+  }
+  ref.card.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+function confirmKey(key) {
+  confirmed.add(key)
+  tentative.delete(key)
+  excluded.delete(key)
+  recomputeFlags()
+  renderCards()
+  render()
+  status('已核对' + info.labels[key] + '，可以写入。')
+}
+function ignoreKey(key) {
+  ignored.add(key)
+  excluded.add(key)
+  tentative.delete(key)
+  renderCards()
+  render()
+  status('这一栏本次不写入。')
 }
 let previewTimer
 function changed() {
-  if (!draftVisit && bound.id && (turns.length || manual.size)) draftVisit = bound.id
+  if (!sm.draftVisit && bound?.id && (turns.length || manual.size || draft?.fields)) {
+    sm.draftVisit = bound.id
+    draftVisit = bound.id
+  }
   update()
+  // 待写入时自动在仿真病历上做浅绿占位预览，医生改草稿也会跟着刷新；不需要任何点击。
+  if (sm.state === 'ready') schedulePreview()
+}
+function schedulePreview() {
   clearTimeout(previewTimer)
-  previewTimer = setTimeout(() => guard(refreshGhost), 110)
+  previewTimer = setTimeout(() => {
+    refreshPreview().catch(() => {})
+  }, 120)
+}
+async function refreshPreview() {
+  if (!clinicApi || sm.state !== 'ready' || busy || locked || !state || state.source !== 'dom' || state.blocked)
+    return
+  const visit = sm.draftVisit || state.id
+  if (!visit || visit !== state.id) return
+  try {
+    await call('preview', { token: state.token, visit, fields: chosen() })
+  } catch {
+    /* 预览失败不拦写入，写入前主进程还会再次核对 */
+  }
+}
+async function clearPreview() {
+  clearTimeout(previewTimer)
+  if (!clinicApi || !state || state.source !== 'dom' || state.blocked) return
+  try {
+    await call('preview', { token: state.token, visit: state.id, fields: {} })
+  } catch {
+    /* 清预览失败不影响主流程 */
+  }
 }
 async function refreshGhost() {
-  if (state.source === 'dom' && !locked && !busy && !state.blocked)
-    await call('preview', { token: state.token, visit: bound.id, fields: $('ghost').checked ? chosen() : {} })
+  await refreshPreview()
 }
-$('ghost').onchange = () => {
-  guard(refreshGhost)
-  status($('ghost').checked ? '绿色文字仅为预览，尚未写入。' : '已关闭预览。')
-}
-async function observe() {
-  const next = await call('inspect')
-  if (JSON.stringify(next) === JSON.stringify(state)) return
-  if (next.source === 'dom' && next.id !== state.id) {
-    encounterEpoch++
-    clearReview()
-    clearCorrections()
+if ($('ghost'))
+  $('ghost').onchange = () => {
+    guard(refreshGhost)
+    status($('ghost').checked ? '绿色文字仅为预览，尚未写入。' : '已关闭预览。')
   }
+async function observe() {
+  if (!clinicApi) return state
+  const next = await call('inspect')
+  const prevId = state?.id
   state = next
-  if (next.token !== bound.token) {
+  if (!bound || next.token !== bound.token) {
     bound = next
-    $('ghost').checked = false
-    if (next.source === 'none') status('病历已断开，草稿和录音保留在助手中。')
-  } else if (next.source === 'dom' && next.id !== bound.id && active) await stopRecording()
+    if ($('ghost')) $('ghost').checked = false
+    if (next.source === 'none') status('病历已断开，本次内容保留在浮窗。')
+  }
+  if (next.source === 'dom' && prevId && next.id !== prevId && (turns.length || draft)) {
+    // 工作站切换患者：只亮顶栏「新接诊」，不自动清空、不弹确认（契约 §1.1）。
+    encounterEpoch++
+    clearReview?.()
+    clearCorrections?.()
+  }
+  if (next.source === 'dom' && next.id !== bound?.id && active) await stopRecording()
+  sm.patientChanged = !!(
+    next.source === 'dom' &&
+    bound?.id &&
+    next.id &&
+    next.id !== bound.id &&
+    (turns.length || draft)
+  )
+  if (sm.draftVisit) draftVisit = sm.draftVisit
   changed()
+  return next
 }
 async function summarize(keepCorrections = false) {
   if (!keepCorrections) clearCorrections()
   const token = ++revision
   clearReview()
   extractionError = ''
-  $('pending').hidden = true
+  setHidden('pending', true)
   extracting = true
   update()
   const transcript = sourceText()
@@ -334,16 +949,12 @@ async function summarize(keepCorrections = false) {
   try {
     data = await call('extract', segmentsForReview())
     if (token !== revision) return
-    for (const k of Object.keys(controls)) if (!manual.has(k)) tentative.delete(k)
-    // 未确认角色的病史只展示为候选，检查数据仍要求医生口述。
+    // 检查栏只接受医生明确口述；来源未分清时先清空并挂到待核对，其余栏保留文本但标黄。
     for (const [key, refs] of Object.entries(data.sources)) {
       if (!refs.some((s) => s.role === '未区分')) continue
-      if (!['exam', 'tests'].includes(key)) {
-        if (!manual.has(key) && data.fields[key]) tentative.add(key)
-        continue
-      }
+      if (!['exam', 'tests'].includes(key)) continue
       data.pending.push({
-        reason: info.labels[key] + '候选 · 请先在问诊原文中确认说话人：' + data.fields[key],
+        reason: info.labels[key] + '还没分清谁说的，请核对原话：' + data.fields[key],
         sources: refs,
       })
       data.fields[key] = ''
@@ -365,12 +976,19 @@ async function summarize(keepCorrections = false) {
   }
   if (token !== revision) return
   draft = data
+  recomputeFlags()
+  if (!sm.draftVisit && state?.id) {
+    sm.draftVisit = state.id
+    draftVisit = state.id
+  }
   renderPending()
   const req = data.request,
     bar = $('request')
-  bar.hidden = !req
-  bar.replaceChildren()
-  if (req) {
+  if (bar) {
+    bar.hidden = !req
+    bar.replaceChildren()
+  }
+  if (req && bar) {
     const actions = {
       search: [
         '检索「' + req.query + '」',
@@ -424,18 +1042,30 @@ async function summarize(keepCorrections = false) {
   if (turns.length && !Object.values(draft.fields).some(Boolean) && !manual.size)
     notes.unshift('暂无可直接填写的内容。请核对角色和原话，或手动补录。')
   if (turns.length && manual.size) notes.push('请对照最新原话核对已确认和手改的内容。')
-  $('warnings').textContent = !turns.length
-    ? '录音或载入示例后，这里会提示遗漏和矛盾。'
-    : notes.length
-      ? notes.join('\n')
-      : '请核对时长、眼别与数字，确认后再填写。'
-  $('warnings').parentElement.classList.toggle('neutral', !notes.length)
+  const warningsEl = $('warnings')
+  if (warningsEl) {
+    warningsEl.textContent = cleanMainText(
+      !turns.length
+        ? '问诊后，这里会提示遗漏和矛盾。'
+        : notes.length
+          ? notes.join('\n')
+          : '请核对时长、眼别与数字，确认后再写入。',
+    )
+    warningsEl.parentElement?.classList.toggle('neutral', !notes.length)
+  }
   changed()
   const q = draft.fields.chief || transcript.slice(0, 80)
-  $('suggested').replaceChildren()
-  if (q) {
-    const hits = await call('search', q)
-    if (token === revision && hits[0]) $('suggested').append(hit(hits[0], true))
+  const suggested = $('suggested')
+  if (suggested) {
+    suggested.replaceChildren()
+    if (q) {
+      try {
+        const hits = await call('search', q)
+        if (token === revision && hits[0]) suggested.append(hit(hits[0], true))
+      } catch {
+        /* 参考书建议失败不影响草稿与主流程 */
+      }
+    }
   }
 }
 function sourceNodes(sources) {
@@ -443,11 +1073,14 @@ function sourceNodes(sources) {
   for (const s of sources) {
     const index = turns.findIndex((t) => t.id === s.id)
     const turn = turns[index]
-    const label = s.label && s.label !== s.role ? s.role + '（原标' + s.label + '）' : s.role
+    // 卡片证据属于主面板：未区分不显示“发言者”，原始标记做清洗。
+    const roleText = s.role === '未区分' ? '还没分清是谁' : s.role || '现场'
+    const rawLabel = s.label ? String(s.label).replace(/发言者/g, '声音') : ''
+    const label = rawLabel && rawLabel !== s.role ? roleText + '（原标记：' + rawLabel + '）' : roleText
     nodes.push(make('blockquote', (index < 0 ? '' : '第 ' + (index + 1) + ' 句 · ') + label + '　' + s.quote))
     if (turn && turn.original !== undefined && turn.original !== turn.text)
       nodes.push(make('p', '编辑前　' + turn.original, 'sub'))
-    if (turn?.samples) nodes.push(button('回听录音 ' + clock(turn.start), () => play(turn), 'outline'))
+    if (turn?.samples) nodes.push(button('回听这句 ' + clock(turn.start), () => play(turn), 'outline'))
   }
   return nodes
 }
@@ -462,6 +1095,7 @@ function acceptField(key, value, sources) {
 }
 function renderPending() {
   const root = $('pending')
+  if (!root || !draft) return
   root.replaceChildren()
   root.hidden = !draft.pending.length
   if (root.hidden) return
@@ -469,7 +1103,7 @@ function renderPending() {
   for (const item of draft.pending) {
     const card = make('details', undefined, 'review-item')
     card.open = item.kind !== '家属'
-    card.append(make('summary', item.reason), ...sourceNodes(item.sources))
+    card.append(make('summary', cleanMainText(item.reason)), ...sourceNodes(item.sources))
     if (item.kind === '家属') {
       const epoch = encounterEpoch,
         version = revision
@@ -538,8 +1172,11 @@ function renderPending() {
   }
 }
 function clearCorrections() {
-  $('corrections').replaceChildren()
-  $('corrections').hidden = true
+  const root = $('corrections')
+  if (root) {
+    root.replaceChildren()
+    root.hidden = true
+  }
 }
 function pairedText(before, after) {
   let start = 0,
@@ -573,7 +1210,7 @@ async function runProofread() {
     const result = await call('model', { task: 'proofread', turns: submitted, target: info.llm })
     await observe()
     if (locked || epoch !== encounterEpoch || version !== revision || !$('script').hidden) {
-      status('患者或原文已变化，已丢弃过期纠错。', true)
+      status('患者或原文已变化，已丢弃过期校对。', true)
       return
     }
     root.hidden = false
@@ -582,10 +1219,10 @@ async function runProofread() {
     const count = () => {
       const n = root.querySelectorAll('.correction').length
       title.textContent = n
-        ? '文字纠错 · ' + n + ' 处待核对'
+        ? '文字校对 · ' + n + ' 处待核对'
         : result.corrections.length
-          ? '本次纠错已处理完毕'
-          : '没有可用的纠错建议'
+          ? '本次校对已处理完毕'
+          : '没有可用的校对建议'
     }
     if (result.rejected)
       root.append(make('p', result.rejected + ' 条建议未匹配原句或格式无效，已跳过。', 'review-item'))
@@ -619,7 +1256,7 @@ async function runProofread() {
       } else {
         actions.append(
           button(
-            '采用纠错',
+            '采用校对',
             async () => {
               await observe()
               if (
@@ -639,7 +1276,7 @@ async function runProofread() {
               finish()
               renderTurns()
               await summarize(true)
-              status('已更新第 ' + (idx + 1) + ' 句和草稿，保留手改字段。')
+              status('已更新第 ' + (idx + 1) + ' 句和草稿，保留手改栏目。')
             },
             'primary',
           ),
@@ -659,13 +1296,13 @@ async function runProofread() {
 bind('proofread', () => {
   if (!info.model) return openSettings('llm')
   confirmAction(
-    '发送问诊原文进行文字纠错？',
+    '发送问诊原文进行文字校对？',
     '将向 ' +
       info.llm.name +
       ' / ' +
       info.llm.model +
-      ' 发送当前模拟转写和说话人角色，不发送录音或六栏草稿。可能产生费用。确认后仅显示建议。',
-    '发送并纠错',
+      ' 发送当前模拟转写和发言者角色，不发送录音或六栏草稿。可能产生费用。确认后仅显示建议。',
+    '发送并校对',
     runProofread,
   )
 })
@@ -681,19 +1318,19 @@ async function reviewModel() {
   await observe()
   const stale = () => locked || epoch !== encounterEpoch || version !== revision
   if (stale() || edits !== fieldVersion || JSON.stringify(fields) !== JSON.stringify(fieldValues())) {
-    status('记录已变化，未采用过期的模型结果。', true)
+    status('记录已变化，未采用过期的核对结果。', true)
     return
   }
   tab('draft')
   const root = $('review')
-  const issues = result.warnings.filter((w) => w.startsWith('模型'))
+  const issues = result.warnings.filter((w) => w.startsWith('服务'))
   const suggestions = result.suggestions || []
   const agreement = result.agreed?.map((k) => info.labels[k]).join('、')
   root.hidden = false
   root.append(
     make(
       'div',
-      suggestions.length ? '模型建议 · 请逐项核对' : agreement ? '模型核对完成' : '没有可采用的模型建议',
+      suggestions.length ? '核对建议 · 请逐项确认' : agreement ? '核对完成' : '没有可采用的核对建议',
       'review-heading',
     ),
   )
@@ -749,10 +1386,10 @@ function evidence(key) {
   if (confirm)
     body.unshift(
       make('p', '候选内容　' + value),
-      make('p', '说话人未区分，请确认内容属于患者本人，并核对转写。'),
+      make('p', '发言者未区分，请确认内容属于患者本人，并核对转写。'),
     )
   if (manual.has(key) && !acceptedSources.has(key))
-    body.push(make('p', '字段已手改，上方为本地提取依据，请核对。', 'sub'))
+    body.push(make('p', '栏目已手改，上方为本地提取依据，请核对。', 'sub'))
   modal(info.labels[key] + ' · 原话依据', body, [
     button(
       '查看问诊原文',
@@ -799,7 +1436,13 @@ async function selectTarget(action, index = -1) {
   $('modal').onclose = null
   update()
   close()
-  status(action === 'list' ? '正在查看可见窗口…' : '正在连接病历…')
+  status(
+    action === 'list'
+      ? '正在查看可见窗口…'
+      : action === 'bind'
+        ? '正在识别病历…'
+        : '正在连接病历…',
+  )
   try {
     let result
     try {
@@ -872,11 +1515,12 @@ async function selectTarget(action, index = -1) {
         grid.append(card)
       })
       const detail = [
-        make('p', '共 ' + titles.length + ' 个可见窗口 · 点选卡片，或按 Tab 后用方向键切换。', 'sub'),
+        make('p', '① 先点选下面的病历窗口卡片　② 再点最下方绿色大按钮「确认并识别」。', 'sub bind-steps'),
         grid,
         make('p', '只读所选窗口的当前画面来定位输入栏，不要求病历上有门诊号。填写前会再核对一次。', 'sub'),
       ]
-      const next = button('识别病历', () => selectTarget('bind', selected), 'primary')
+      const next = button('确认并识别', () => selectTarget('bind', selected), 'primary bind-confirm')
+      decorate(next, 'check', '确认并识别')
       const updateNext = () => { next.disabled = selected < 0 }
       function choose(index, focus) {
         selected = index
@@ -892,11 +1536,14 @@ async function selectTarget(action, index = -1) {
       if (current >= 0) choose(current, false)
       else if (titles.length === 1) choose(0, false)
       updateNext()
-      const actions = [button('取消', close, 'outline')]
-      actions.push(button('内置模拟病历', () => selectTarget('simulator'), 'outline'))
-      if (state.source !== 'none') actions.push(button('断开窗口', () => selectTarget('detach'), 'link'))
-      actions.push(next)
-      modal('选择病历窗口', detail, actions)
+      // 确认键放第一且通栏，避免落在弹窗角落找不到；取消与内置模拟病历作为次要操作。
+      const actions = [
+        next,
+        button('取消', close, 'outline'),
+        button('内置模拟病历', () => selectTarget('simulator'), 'outline'),
+      ]
+      modal('绑定病历窗口', detail, actions)
+      $('modal').classList.add('bind-modal')
       $('modal').onclose = () => {
         if ($('modal').open) return
         $('modal').onclose = null
@@ -906,15 +1553,34 @@ async function selectTarget(action, index = -1) {
       return
     }
     state = bound = result
-    $('ghost').checked = false
+    if ($('ghost')) $('ghost').checked = false
+    sm.patientChanged = false
+    if (result?.source === 'cua') {
+      if (result.needsLook || result.lookError)
+        showTargetNotice('还没看清门诊病历上的栏目，请点一下「再看一眼门诊病历」。', {
+          retry: true,
+          simulator: true,
+        })
+      else hideTargetNotice()
+    } else hideTargetNotice()
     changed()
-    const values = Object.values(state.fields)
-    const free = values.filter((v) => v === '').length
+    const values = Object.values(state.fields || {})
     status(
       state.source === 'none'
-        ? '已断开，继续编辑独立草稿。'
-        : '已识别 ' + values.length + ' 栏' + (state.name ? ' · ' + state.name : '') + ' · 请核对后填写',
+        ? '还需要绑定一个病历窗口。'
+        : (action === 'bind' ? '已绑定 ' : '已连接 ') +
+            values.length +
+            ' 栏' +
+            (state.name ? ' · ' + state.name : '') +
+            ' · 核对后可写入',
     )
+  } catch (error) {
+    // 绑定失败必须让医生看见原因（例如还没打开门诊病历窗口）。
+    const retry = action === 'bind' ? () => selectTarget('list') : () => selectTarget(action, index)
+    showBanner(humanError(error), [
+      { text: '重试', onClick: retry },
+      { text: '知道了', onClick: hideBanner },
+    ], true)
   } finally {
     selecting = false
     update()
@@ -923,78 +1589,154 @@ async function selectTarget(action, index = -1) {
 function chooseTarget() {
   return selectTarget('list')
 }
-bind('target', chooseTarget)
+// #target 按钮位于 #moreWindow 包装内，统一由 bindUi 的 #moreWindow 绑定，避免双触发。
 bind('refresh', () => selectTarget('refresh'))
-async function reset() {
+// 新接诊 / 重置本次：不弹二次确认（契约 §1.2），必要时清撤销历史。
+async function reset({ fromImport = false } = {}) {
+  if (!fromImport && importJob) {
+    importJob.cancelled = true
+    importJob.finished = true
+    importJob.summarizePending = false
+    importJob = null
+    extracting = false
+  }
+  // 实时收音必须先停掉，且不能把旧分段的尾音 flush 到新的接诊里。
+  await stopRecording({ flush: false })
   revision++
-  draftVisit = ''
   encounterEpoch++
+  sm.organizeEpoch++
   nextId = 1
   extracting = false
   manual.clear()
   tentative.clear()
-  acceptedSources.clear()
+  confirmed.clear()
+  ignored.clear()
   excluded.clear()
+  acceptedSources.clear()
+  sm.draftVisit = ''
+  draftVisit = ''
+  sm.patientChanged = false
+  sm.yielding = false
+  sm.lastWrite = null
+  sm.writeProgress = { index: 0, total: 0, count: 0, message: '' }
+  hideToast()
+  hideBanner()
   playing?.stop()
   playing = null
   clearTimeout(previewTimer)
-  await call('clear')
+  try {
+    await call('clear')
+  } catch {
+    /* 撤销历史清理失败不阻塞新接诊 */
+  }
   failed = 0
-  state = await call('inspect')
-  bound = state
+  // 不再自动打开或自动绑定病历窗口：只在医生明确点「绑定病历窗口」时连接。
+  try {
+    state = await call('inspect')
+    bound = state
+  } catch {
+    /* 保留旧快照，行内提示 */
+  }
   turns = []
   seconds = 0
   meter()
-  $('ghost').checked = false
-  $('script').value = ''
-  $('query').value = ''
-  $('hits').replaceChildren()
+  if ($('ghost')) $('ghost').checked = false
+  if ($('script')) $('script').value = ''
+  if ($('query')) $('query').value = ''
+  if ($('hits')) $('hits').replaceChildren()
   editing(false)
   renderTurns()
-  await summarize()
-  await refreshGhost()
-  tab('draft')
-  status('仅限模拟资料 · 确认前不写入')
+  draft = null
+  await summarize().catch(() => {})
+  if ($('ghost')?.checked) await refreshGhost().catch(() => {})
+  closeSecondary()
+  setState('idle')
+  status('仅限仿真资料')
+}
+// 顶栏「新接诊」与抽屉「新接诊」共用：不弹二次确认；误点后可用 toast 撤销把原文和草稿放回浮窗。
+// 恢复的草稿仍带着旧门诊号，若工作站已是新患者，会继续禁止写入，避免串患者。
+let lastEncounterSnapshot = null
+function newEncounter() {
+  return guard(async () => {
+    if (sm.state === 'writing') await call('stop').catch(() => {})
+    const snapshot = {
+      turns: turns.map((t) => ({ ...t })),
+      seconds,
+      draftVisit: sm.draftVisit || draftVisit || '',
+      manual: Object.fromEntries(Object.entries(controls).map(([k, v]) => [k, v.box?.value || ''])),
+      edited: [...manual],
+    }
+    await reset()
+    if (snapshot.turns.length || Object.values(snapshot.manual).some((v) => v.trim())) {
+      lastEncounterSnapshot = snapshot
+      showToast('已接诊新患者', '撤销', () => restoreEncounterSnapshot(), 10000)
+    }
+  })
+}
+async function restoreEncounterSnapshot() {
+  const snap = lastEncounterSnapshot
+  if (!snap) return
+  lastEncounterSnapshot = null
+  if (sm.state === 'writing' || sm.state === 'listening') return
+  turns = snap.turns.map((t) => ({ ...t }))
+  nextId = Math.max(0, ...turns.map((t) => Number(t.id) || 0)) + 1
+  seconds = snap.seconds || 0
+  manual.clear()
+  for (const k of snap.edited || []) manual.add(k)
+  sm.draftVisit = snap.draftVisit || ''
+  draftVisit = sm.draftVisit
+  renderTurns()
+  meter()
+  await summarize().catch(() => {})
+  for (const [k, v] of Object.entries(snap.manual || {})) {
+    if (k === 'back' || !controls[k]) continue
+    if (manual.has(k)) controls[k].box.value = v
+  }
+  recomputeFlags()
+  setState('ready')
+  render()
+  showToast('已恢复上一次内容，请核对患者。', '知道了', hideToast, 4000)
 }
 function replaceIfNeeded(yes, fn) {
-  if (turns.length || manual.size || $('script').value.trim())
-    confirmAction('替换当前记录？', '将清空本次浮窗里的转写和草稿。已填写的病历不会被清除。', yes, fn)
+  const scriptText = $('script')?.value?.trim() || ''
+  if (turns.length || manual.size || scriptText)
+    confirmAction('替换当前记录？', '将清空本次浮窗里的问诊原文和草稿，已写入病历的内容不会被清除。', yes, fn)
   else return fn()
 }
-bind('new', () =>
-  confirmAction('开始新接诊？', '将清空本次录音、草稿与撤销记录。更换患者后请重新选择病历。', '新接诊', async () => {
-    if (state.source === 'cua') await selectTarget('detach')
-    await reset()
-  }),
-)
-bind('demo', () =>
-  replaceIfNeeded('载入示例', async () => {
-    await reset()
-    turns = (await call('extract', info.demo)).turns
-    nextId = turns.length + 1
-    renderTurns()
-    await summarize()
-    status(state.source === 'cua' && !Object.keys(chosen()).length
-      ? '没有可勾选的空栏。请检查目标病历后点「重新识别」。'
-      : '示例已生成 · 请核对勾选项')
-  }),
-)
+async function loadDemo() {
+  await reset()
+  turns = (await call('extract', info.demo)).turns
+  nextId = turns.length + 1
+  renderTurns()
+  await summarize()
+  setState('ready')
+  status(Object.keys(chosen()).length ? '示例已整理，核对黄色栏后可写入。' : '示例已整理，没有可直接写入的空栏。')
+}
+// #new/#demo 旧按钮在抽屉包装节点内，统一由 #moreNew/#moreDemo 绑定。
 function editing(on) {
   if (on) clearCorrections()
-  $('proofread').hidden = on
-  $('script').hidden = $('extract').hidden = !on
-  $('turns').hidden = $('ai').hidden = $('addLine').hidden = on
-  $('edit').textContent = on ? '取消编辑' : '编辑全文'
-  $('statement').textContent = on
-    ? '每行一句，可标医生、患者、家属、父亲、母亲或护士。'
-    : '可逐段指定说话人。多人混在一段时，可回到草稿逐栏核对原话。'
+  const toggle = (id, hidden) => setHidden(id, hidden)
+  toggle('proofread', on)
+  toggle('script', !on)
+  toggle('extract', !on)
+  toggle('turns', on)
+  toggle('ai', on)
+  toggle('addLine', on)
+  const editBtn = $('edit')
+  if (editBtn) editBtn.textContent = on ? '取消编辑' : '编辑全文'
+  const statement = $('statement')
+  if (statement)
+    statement.textContent = on
+      ? '每行一句，可标医生、患者、家属、父亲、母亲或护士。'
+      : '可逐段指定发言者。多人混在一段时，可回到草稿逐栏核对原话。'
   update()
 }
 function renderTurns() {
   const rows = $('turns')
+  if (!rows) return
   rows.replaceChildren()
   if (!turns.length) {
-    rows.append(button('粘贴问诊文本', () => $('edit').click(), 'outline'))
+    rows.append(button('粘贴问诊文本', () => $('edit')?.click(), 'outline'))
     return
   }
   for (const [idx, t] of turns.entries()) {
@@ -1004,13 +1746,13 @@ function renderTurns() {
       roles.map((r) => [r, r]),
       t.role,
     )
-    select.setAttribute('aria-label', '第' + (idx + 1) + '句说话人')
+    select.setAttribute('aria-label', '第' + (idx + 1) + '句发言者')
     select.onchange = () => {
       t.role = select.value
       renderTurns()
       guard(summarize)
       if (
-        t.speaker?.startsWith('说话人') &&
+        t.speaker?.startsWith('发言者') &&
         ['医生', '患者'].includes(t.role) &&
         turns.some((s) => s !== t && s.speaker === t.speaker && s.role === t.speaker)
       ) {
@@ -1058,10 +1800,10 @@ function renderTurns() {
     if (t.correction) {
       const details = make('details', undefined, 'proof-history sub')
       details.append(
-        make('summary', '已纠错 · 查看修改前文字'),
+        make('summary', '已校对 · 查看修改前文字'),
         make('p', t.correction.before),
         button(
-          '撤销纠错',
+          '撤销校对',
           async () => {
             await observe()
             if (working() || locked || busy || !div.isConnected || !t.correction) return
@@ -1123,7 +1865,7 @@ bind('extract', async () => {
 bind('aiDraft', () => (info.model ? $('ai').click() : openSettings('llm')))
 bind('ai', () =>
   confirmAction(
-    '发送模拟文本至模型？',
+    '发送模拟文本进行核对？',
     (turns.every((t) => t.role === '未区分')
       ? '仅将当前模拟转写文字发给 '
       : '将把当前转写、角色和六栏草稿发给 ') +
@@ -1135,7 +1877,7 @@ bind('ai', () =>
     async () => {
       building = true
       update()
-      status('模型正在复核六栏草稿…')
+      status('正在核对六栏草稿…')
       try {
         await reviewModel()
       } finally {
@@ -1178,26 +1920,31 @@ function hit(h, short = false) {
   return card
 }
 async function search() {
-  const q = $('query').value.trim()
+  const queryEl = $('query')
+  const hitsEl = $('hits')
+  if (!queryEl || !hitsEl) return
+  const q = queryEl.value.trim()
   const hits = await call('search', q)
-  $('hits').replaceChildren(
+  hitsEl.replaceChildren(
     ...(hits.length
       ? hits.map((h) => hit(h))
       : [make('p', '没有匹配的原文，试试「眼压」或导入资料。', 'sub')]),
   )
 }
-$('lookup').onsubmit = (e) => {
-  e.preventDefault()
-  guard(search)
-}
+if ($('lookup'))
+  $('lookup').onsubmit = (e) => {
+    e.preventDefault()
+    guard(search)
+  }
 async function browse() {
   tab('books')
-  $('query').value = draft.fields.chief || '眼压'
+  if ($('query')) $('query').value = draft?.fields?.chief || '眼压'
   await search()
 }
 bind('goRef', browse)
-document.querySelector('[data-tab=books]').onclick = () =>
-  guard(() => ($('query').value ? tab('books') : browse()))
+const booksTab = document.querySelector('[data-tab=books]')
+if (booksTab)
+  booksTab.addEventListener('click', () => guard(() => ($('query')?.value ? tab('books') : browse())))
 async function library() {
   const body = [
     make(
@@ -1354,6 +2101,38 @@ function segmenter(accept) {
   return { add, flush }
 }
 let failed = 0
+function recognizeParams(samples) {
+  // 契约 §3.2：按 info.voice 真实通道选择本地档案 / 厂商档案。
+  return {
+    samples,
+    engine: sm.voice?.mode || engine || info?.settings?.asr?.mode || 'local',
+    localProfileId: sm.voice?.localProfileId || '',
+    group,
+  }
+}
+// 收音分段没有角色标记时，按常用门诊口语做保守判断：能明确看成问诊或症状陈述的，
+// 自动分给医生/患者；拿不准的仍保留“未区分”，让对应栏标黄不自动写入。
+function inferSpokenRole(text) {
+  const s = String(text || '').replace(/\s+/g, '').trim()
+  if (!s) return '未区分'
+  const familySubject =
+    /(?:我|俺)(?:家|的)?(?:小)?(?:孙子|孙女|外孙|外孙女|儿子|女儿|孩子|小孩|宝宝|老伴)/.test(s)
+  if (familySubject && !/[你您]/.test(s) && /(?:眼|看|疼|痛|红|痒|模糊|流泪|畏光|分泌物|眼屎|视力)/.test(s)) return '家属'
+  const asks =
+    /[？?]$/.test(s) ||
+    /(?:吗|呢|么)$/.test(s) ||
+    /[你您](?:们)?(?:哪|有没有|是不是|多久|怎么|几天|以前|平时|现在|看|感觉|觉得|用|点|去过|做过|还有|有没有)/.test(s) ||
+    /(?:有没有|有什么|多久了|多长时间|几天了|家族史|既往史|过敏史|用过什么药|视力怎么样)/.test(s)
+  const examines =
+    /(?:我看看|我看一下|看一下|看这里|看我|睁眼|闭眼|向上看|向下看|别眨眼|放松|遮住|挡住|张嘴|坐好|请坐|请)/.test(s)
+  if (asks || examines) return '医生'
+  const patientish =
+    /^(?:我|俺)/.test(s) ||
+    /(?:眼睛|右眼|左眼|双眼|看东西|视力|眼疼|眼痛|眼红|眼痒|眼干|模糊|流泪|畏光|异物感|眼胀|眼屎|分泌物|疼|痛|红|痒|干涩)/.test(s) ||
+    /(?:三天|两天|一天|几天|一周|两周|半个月|一个月|上礼拜|昨天|今天|昨晚|早上|晚上|小时候|以前|没有|有|嗯|对|是)/.test(s)
+  if (patientish) return '患者'
+  return '未区分'
+}
 function enqueue(samples, start) {
   samples = samples.slice()
   const epoch = encounterEpoch
@@ -1362,74 +2141,80 @@ function enqueue(samples, start) {
   queue = queue.then(async () => {
     try {
       if (epoch !== encounterEpoch) return
-      status('语音转写中 · ' + clock(start))
-      const { text, speaker } = await call('recognize', { samples, engine, group })
-      await observe()
+      const { text, speaker } = await call('recognize', recognizeParams(samples))
+      await observe().catch(() => {})
       if (epoch !== encounterEpoch || locked) return
-      if (!text) throw Error('未识别出文字。')
-      turns.push({ text, role: '未区分', label: speaker, speaker, samples, start })
+      if (!text || !text.trim()) throw Error('没有听清这段内容。')
+      turns.push({ text: text.trim(), role: inferSpokenRole(text), label: speaker, speaker, samples, start })
       renderTurns()
+      // 分段到达即自动整理六栏，不停 listening、不需点击（契约 §1.2）。
       try {
         await summarize()
       } catch (error) {
-        extractionError = '已保留转写，草稿提取失败。' + error.message
+        extractionError = '原文已保留，草稿整理没完成。' + humanError(error)
       }
+      renderCaption()
     } catch (e) {
       if (epoch !== encounterEpoch || locked) return
       failed++
-      turns.push({ text: '', role: '未区分', samples, start })
+      const placeholder = { text: '', role: '未区分', samples, start, failed: true }
+      turns.push(placeholder)
       renderTurns()
-      status('转写失败，可在原文中回听。' + e.message, true)
+      showBanner(
+        humanError(e) + ' 可以重试这一段，或先看原文。',
+        [
+          {
+            text: '重试本段',
+            onClick: () => {
+              const idx = turns.indexOf(placeholder)
+              if (idx >= 0) turns.splice(idx, 1)
+              renderTurns()
+              enqueue(samples, start)
+            },
+          },
+          { text: '查看原文', onClick: () => openSecondary('notes') },
+        ],
+        true,
+      )
     } finally {
       waiting--
       update()
-      if (!waiting)
-        status(
-          extractionError ||
-            (failed
-              ? '有 ' + failed + ' 段未转写，请在问诊原文中回听。'
-              : !turns.length
-                ? '未识别出文字，请检查音量或回到原文。'
-                : active
-                  ? '录音中 · 分段转写'
-                  : '已转写 ' +
-                    turns.length +
-                    ' 段 · 草稿 ' +
-                    $('count').textContent +
-                    (tentative.size ? ' · 请核对原话' : '')),
-          !!failed || !!extractionError,
-        )
+      if (!waiting && sm.state === 'listening') renderCaption()
     }
   })
 }
+function whenQueueIdle() {
+  return Promise.resolve(queue).then(() => {
+    if (waiting > 0) return whenQueueIdle()
+  })
+}
+// 底层收音：沿用 mic.js AudioWorklet 与现有录音 IPC，不落盘。
 async function startRecording() {
   transcribing = true
   update()
   failed = 0
   try {
-    if (!(await call('mic'))) throw Error('未获得麦克风权限。请在系统设置中允许，或导入录音。')
+    if (!(await call('mic'))) throw Error('还没有获得麦克风权限，可以在系统设置里允许，或先用文字输入。')
     playing?.stop()
     microphone = await navigator.mediaDevices.getUserMedia({
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     })
     audioCtx = new AudioContext({ sampleRate: 16000 })
     await audioCtx.audioWorklet.addModule('mic.js')
-    if (audioCtx.sampleRate !== 16000) throw Error('录音设备不支持 16 kHz，请导入音频。')
+    if (audioCtx.sampleRate !== 16000) throw Error('录音设备不支持 16 kHz，可以改用导入录音。')
     processor = new AudioWorkletNode(audioCtx, 'clinic-mic')
     segment = segmenter(enqueue)
     processor.port.onmessage = ({ data }) => {
-      if (!active || paused) return
+      if (!active || sm.paused) return
       segment.add(data)
-      if (seconds >= 3600) guard(stopRecording)
+      if (seconds >= 3600) guard(endConsultation)
     }
     audioCtx.createMediaStreamSource(microphone).connect(processor)
     processor.connect(audioCtx.destination)
     await audioCtx.resume()
     active = true
     paused = false
-    decorate($('record'), 'stop', '结束录音')
-    $('record').classList.add('hot')
-    status('录音中 · 停顿后将自动转写')
+    sm.paused = false
   } catch (e) {
     await stopRecording()
     throw e
@@ -1438,10 +2223,13 @@ async function startRecording() {
     update()
   }
 }
-async function stopRecording() {
+// 底层停收音（不决定主状态，调用方负责迁移）。
+async function stopRecording({ flush = true } = {}) {
+  const hadCapture = active
   active = false
   paused = false
-  segment?.flush()
+  sm.paused = false
+  if (flush && hadCapture) segment?.flush()
   processor?.disconnect()
   microphone?.getTracks().forEach((t) => t.stop())
   if (audioCtx && audioCtx.state !== 'closed') await audioCtx.close()
@@ -1449,80 +2237,531 @@ async function stopRecording() {
   processor = null
   audioCtx = null
   segment = null
-  decorate($('record'), 'mic', '开始录音')
-  $('record').classList.remove('hot')
   meter()
   update()
-  status(waiting ? '等待语音转写…' : '已停止录音，请核对内容。')
 }
-function readyToRecord() {
-  const config = info.settings?.asr,
-    profile = config?.profiles?.find((item) => item.id === config.activeProfileId),
-    localProfile = config?.localProfiles?.find((item) => item.id === config.activeLocalProfileId)
-  if (
-    (engine === 'local' && localProfile) ||
-    (engine === 'dsh' && ['standby', 'ready'].includes(info.localVoice)) ||
-    (engine === 'api' && profile?.baseUrl && profile?.model)
-  )
-    return true
-  modal(
-    '请先完成 ASR 配置',
-    [
-      make(
-        'p',
-        engine === 'api'
-          ? '当前厂商 ASR 配置不完整。请打开右上角设置，选择供应商并填写有效的 API 地址与模型名称。'
-          : engine === 'dsh'
-            ? '当前 DSH 本地语音尚未就绪。请从启用了本地 SenseVoice 的 DSH 会话启动，或在助手设置中改用本地模型/厂商 API。'
-            : '当前没有可用的本地 ASR 模型档案。请打开右上角设置，选择或添加本地模型，或改用厂商 API。',
-      ),
-    ],
-    [button('知道了', close, 'primary')],
-  )
+// 语音是否可用：以主进程 info.voice 为准，旧 info 做兼容推断。
+function voiceReady() {
+  if (sm.voice && typeof sm.voice.ready === 'boolean') return sm.voice.ready
+  const asr = info?.settings?.asr
+  const config = asr || {}
+  const localProfile = config.localProfiles?.find((item) => item.id === config.activeLocalProfileId)
+  const profile = config.profiles?.find((item) => item.id === config.activeProfileId)
+  if (engine === 'local') return !!localProfile
+  if (engine === 'dsh') return ['standby', 'ready'].includes(info?.localVoice)
+  if (engine === 'api') return !!(profile?.baseUrl && profile?.model)
   return false
 }
-bind('record', () => (active ? stopRecording() : readyToRecord() && startRecording()))
-bind('pause', () => {
-  paused = !paused
-  microphone.getAudioTracks().forEach((t) => (t.enabled = !paused))
-  if (paused) segment.flush()
-  status(paused ? '已暂停录音' : '正在录音')
-  update()
-})
-bind('upload', () => readyToRecord() && $('audioFile').click())
-$('audioFile').onchange = () => {
-  const file = $('audioFile').files[0]
-  $('audioFile').value = ''
-  if (!file) return
-  guard(() =>
-    replaceIfNeeded('导入录音', async () => {
-      if (file.size > 100 * 1024 ** 2) throw Error('录音请限制在 100 MiB 以内。')
-      decoding = true
-      update()
-      try {
-        const context = new OfflineAudioContext(1, 1, 16000)
-        const audio = await context.decodeAudioData(await file.arrayBuffer())
-        if (audio.duration > 3600) throw Error('单段录音不超过 60 分钟。')
-        await reset()
-        failed = 0
-        tab('notes')
-        const data = audio.getChannelData(0),
-          s = segmenter(enqueue)
-        for (let i = 0; i < data.length; i += 320) s.add(data.subarray(i, i + 320))
-        s.flush()
-        meter()
-        if (!waiting) status('未检测到明显人声，请检查音量。', true)
-        else {
-          await queue
-          if (turns.length && !failed) tab('draft')
-        }
-      } finally {
-        decoding = false
-        update()
-      }
-    }),
+function voiceNotReadyNotice() {
+  sm.voiceIssue = true
+  showBanner(
+    '语音还没准备好 · 去准备',
+    [
+      { text: '去准备', onClick: () => openSettings('asr') },
+      { text: '输入文字', onClick: focusQuickInput },
+    ],
+    true,
   )
 }
+// 主路径第 1 步：开始问诊（#record 或空格）。
+async function startConsultation() {
+  await bootDone
+  if (importJob || sm.state === 'listening' || sm.state === 'organizing' || sm.state === 'writing') return
+  if (!voiceReady()) {
+    voiceNotReadyNotice()
+    setState('idle')
+    return
+  }
+  hideBanner()
+  // 不自动打开或绑定病历窗口；未绑定时照常问诊，写入前再提示绑定。
+  if (importJob) return
+  try {
+    await observe()
+  } catch {
+    /* 读取当前窗口快照失败不阻断收音，写入前还会再核对 */
+  }
+  if (sm.patientChanged) await reset()
+  try {
+    await startRecording()
+  } catch (e) {
+    setState('error')
+    showBanner(
+      humanError(e),
+      [
+        { text: '重试', onClick: startConsultation },
+        { text: '输入文字', onClick: focusQuickInput },
+        { text: '去准备', onClick: () => openSettings('asr') },
+      ],
+      true,
+    )
+    return
+  }
+  setState('listening', { paused: false, userStop: false, yielding: false })
+}
+// 主路径第 2 步：结束问诊 → 等队列 → 本地整理 → 静默原文整理 → ready。
+async function endConsultation() {
+  if (sm.state !== 'listening') return
+  const epoch = sm.organizeEpoch
+  setState('organizing', { yielding: false })
+  try {
+    await stopRecording()
+    await whenQueueIdle()
+    if (epoch !== sm.organizeEpoch) return // Esc 取消过期整理
+    try {
+      await summarize()
+    } catch (e) {
+      extractionError = '草稿整理没完成，原文已保留。' + humanError(e)
+    }
+    if (epoch !== sm.organizeEpoch) return
+    const hasContent =
+      turns.some((t) => (t.text || '').trim()) || Object.values(draft?.fields || {}).some((v) => (v || '').trim())
+    if (!hasContent) {
+      setState('error')
+      showBanner(
+        '这次没有听到可用内容。可以查看原文，或直接输入文字。',
+        [
+          { text: '查看原文', onClick: () => openSecondary('notes') },
+          { text: '输入文字', onClick: focusQuickInput },
+        ],
+        true,
+      )
+      return
+    }
+    // 本地规则先出草稿并立即允许写入（结束 2 秒内可见）；原文整理在后台静默进行，不阻塞主流程。
+    setState('ready')
+    if (Object.keys(chosen()).length) hideBanner()
+    else
+      showBanner('没有可写入的空栏：拿不准的栏请先核对，已有内容的栏会保留。', [
+        { text: '查看原文', onClick: () => openSecondary('notes') },
+      ])
+    if (info.llm?.ready) void autoProofread(epoch)
+  } catch (e) {
+    if (epoch !== sm.organizeEpoch) return
+    setState('error')
+    showBanner(humanError(e), [{ text: '查看原文', onClick: () => openSecondary('notes') }], true)
+  }
+}
+// 已配置语言整理服务时静默自动核对原文；失败/超时只给不阻塞提示（契约 §1.2）。
+async function autoProofread(epoch) {
+  if (!info.llm?.ready || !turns.some((t) => (t.text || '').trim())) return
+  const submitted = segmentsForReview()
+  try {
+    const result = await Promise.race([
+      call('model', { task: 'proofread', turns: submitted, target: info.llm }),
+      new Promise((_, reject) => setTimeout(() => reject(Error('整理超时')), 6000)),
+    ])
+    if (epoch !== sm.organizeEpoch || sm.state !== 'ready') return
+    let applied = 0
+    const riskyIds = new Set()
+    for (const item of result.corrections || []) {
+      if (item.flags?.length) {
+        // 眼别/数字/单位/药名有改动候选：保留原文，只把相关栏标黄请医生核对。
+        if (item.id != null) riskyIds.add(item.id)
+        continue
+      }
+      const t = turns.find((x) => x.id === item.id)
+      if (!t || t.text !== item.before) continue
+      t.correction = { before: t.text }
+      t.text = item.after
+      applied++
+    }
+    if (applied) {
+      renderTurns()
+      await summarize(true)
+    }
+    if (riskyIds.size && epoch === sm.organizeEpoch && sm.state === 'ready' && draft) {
+      draft.uncertain = draft.uncertain || {}
+      for (const [key, refs] of Object.entries(draft.sources || {})) {
+        if ((refs || []).some((s) => riskyIds.has(s.id))) draft.uncertain[key] = true
+      }
+      recomputeFlags()
+      renderCards()
+      render()
+    }
+  } catch {
+    if (epoch !== sm.organizeEpoch || sm.state !== 'ready') return
+    showBanner('原文整理这次没有完成，不影响继续；', [
+      { text: '查看原文', onClick: () => openSecondary('notes') },
+    ])
+  }
+}
+function togglePause() {
+  if (sm.state !== 'listening' || !microphone) return
+  sm.paused = !sm.paused
+  paused = sm.paused
+  microphone.getAudioTracks().forEach((t) => (t.enabled = !sm.paused))
+  if (sm.paused) segment?.flush()
+  setState('listening', { paused: sm.paused })
+}
+function triggerUpload() {
+  if (!clinicApi) return
+  if (importJob || selecting || busy || working() || sm.state === 'writing' || filePicking) return
+  const input = $('audioFile')
+  if (!input) return
+  filePicking = true
+  input.click()
+  // 有的系统文件选择框不触发 cancel 事件；短时间后自动解除，避免入口永久失效。
+  setTimeout(() => {
+    filePicking = false
+  }, 1500)
+}
+function yieldToUi() {
+  return new Promise((resolve) => {
+    if (typeof MessageChannel === 'function') {
+      const channel = new MessageChannel()
+      channel.port1.onmessage = () => {
+        channel.port1.close()
+        resolve()
+      }
+      channel.port2.postMessage(0)
+    } else setTimeout(resolve, 0)
+  })
+}
+function showImportFailure(text, actionText = '换一个文件', actionExtra = []) {
+  const actions = [{ text: actionText, onClick: triggerUpload }, ...actionExtra]
+  showBanner(text, actions, true)
+}
+async function applyImportRoles(job, epoch, allowFinished = false) {
+  if (!turns.length || epoch !== encounterEpoch) return
+  if (!allowFinished && (job.cancelled || job.finished)) return
+  try {
+    const result = await call('roles', { turns: segmentsForReview() })
+    if (epoch !== encounterEpoch) return
+    if (!allowFinished && (job.cancelled || job.finished)) return
+    if (!Array.isArray(result)) return
+    const byId = new Map(result.map((item) => [item.id, item]))
+    for (const turn of turns) {
+      const row = byId.get(turn.id)
+      if (!row || typeof row.role !== 'string') continue
+      turn.role = row.role
+      if (row.role === '家属') turn.label = '家属'
+      else if (row.role !== '未区分') turn.label = row.role
+      else turn.label = turn.speaker || '未区分'
+    }
+    renderTurns()
+  } catch {
+    /* 内容规则兜底已写在 inferSpokenRole，角色服务失败不影响原文 */
+  }
+}
+function startImportSummarize(job, epoch) {
+  job.summarizePending = true
+  if (job.summarizing) return
+  job.summarizing = true
+  job.summaryChain = (async () => {
+    while (job.summarizePending && !job.cancelled && !job.finished && epoch === encounterEpoch) {
+      job.summarizePending = false
+      await applyImportRoles(job, epoch)
+      if (job.cancelled || job.finished || epoch !== encounterEpoch) break
+      try {
+        await summarize(true)
+      } catch (error) {
+        extractionError = '原文已保留，草稿整理没完成。' + humanError(error)
+        render()
+      }
+    }
+    job.summarizing = false
+  })()
+}
+async function finishImport(job, { cancelled = false, error = null } = {}) {
+  if (job.finished) return
+  const wasOrganizing = sm.state === 'organizing'
+  job.finished = true
+  clearInterval(job.timer)
+  job.summarizePending = false
+  job.cancelled = !!(cancelled || job.cancelled)
+  if (importJob === job) importJob = null
+  extracting = false
+  // 取消时不等待旧整理链（它可能还在等模型）；下面 revision++ 会让它的结果过期。
+  if (job.summarizing && !job.cancelled) {
+    try {
+      await job.summaryChain
+    } catch {
+      /* 旧整理链失败不阻断收尾 */
+    }
+  }
+  const epoch = encounterEpoch
+  // 取消或收尾时让旧整理结果失效，再按已经落下的原文重新整理一次。
+  revision++
+  await applyImportRoles(job, epoch, true)
+  const hasText = turns.some((t) => (t.text || '').trim())
+  if (epoch === encounterEpoch && hasText) {
+    try {
+      await summarize(true)
+    } catch (failure) {
+      extractionError = '原文已保留，草稿整理没完成。' + humanError(failure)
+    }
+  }
+  if (epoch !== encounterEpoch) {
+    render()
+    return
+  }
+  const hasField = Object.values(draft?.fields || {}).some((v) => (v || '').trim())
+  if (hasText || hasField) {
+    seconds = Math.round(job.cancelled ? job.heardSeconds : job.totalSeconds)
+    meter()
+    setState('ready')
+    renderCaption()
+    if (Object.keys(chosen()).length) hideBanner()
+    else
+      showBanner('没有可写入的空栏：拿不准的栏请先核对，已有内容的栏会保留。', [
+        { text: '查看原文', onClick: () => openSecondary('notes') },
+      ])
+    if (info?.llm?.ready && turns.length) void autoProofread(sm.organizeEpoch)
+    if (job.failed > 0 && !job.cancelled)
+      showToast('有 ' + job.failed + ' 段没听清，已保留其余内容。', '', null, 5000)
+  } else {
+    setState('idle')
+    const msg = job.cancelled
+      ? '已取消，已转写的内容还不够一栏。可以查看原文，或换一段录音再试。'
+      : '这段录音里没有听出可用内容，可以换一段试试，或直接输入文字。'
+    const actions = [
+      { text: '换一个文件', onClick: triggerUpload },
+      { text: '查看原文', onClick: () => openSecondary('notes') },
+      { text: '输入文字', onClick: focusQuickInput },
+    ]
+    showBanner(error && !job.cancelled ? '这段录音处理时中断了，可以重试或换一个文件。' : msg, actions, true)
+  }
+}
+async function cancelImport() {
+  const job = importJob
+  if (!job || job.cancelled) return
+  job.cancelled = true
+  job.summarizePending = false
+  extracting = false
+  // 排队中还没开始的分段不再送转写；已经返回但还没轮到提交的结果要保留。
+  job.dropPending?.()
+  if (job.settled) {
+    await Promise.race([
+      job.settled(),
+      new Promise((resolve) => setTimeout(resolve, 1500)),
+    ])
+  }
+  await finishImport(job, { cancelled: true })
+}
+async function importAudioFile(file) {
+  const C = window.ClinicAudioImport
+  if (!C) {
+    showImportFailure('当前窗口暂不支持导入录音。', '知道了', [])
+    return
+  }
+  if (importJob || sm.state === 'writing') return
+  const sizeLimit = C.validateImportFile({ size: file.size })
+  if (!sizeLimit.ok) {
+    showImportFailure(sizeLimit.text, sizeLimit.action || '换一个文件', [
+      { text: '输入文字', onClick: focusQuickInput },
+    ])
+    return
+  }
+  const job = {
+    id: ++importSeq,
+    phase: 'decoding',
+    cancelled: false,
+    finished: false,
+    totalSeconds: 0,
+    heardSeconds: 0,
+    failed: 0,
+    completed: new Map(),
+    nextCommit: 0,
+    nextSegment: 0,
+    summarizing: false,
+    summarizePending: false,
+    summaryChain: Promise.resolve(),
+  }
+  importJob = job
+  // 导入开始后立刻进入整理态并停掉实时收音，避免两路音频同时占用识别队列。
+  if (sm.state === 'listening') await stopRecording({ flush: false })
+  setState('organizing', { yielding: false, userStop: false })
+  const startEpoch = encounterEpoch
+  render()
+  let audio
+  try {
+    const context = new OfflineAudioContext(1, 1, 16000)
+    const buffer = await file.arrayBuffer()
+    audio = await context.decodeAudioData(buffer)
+  } catch {
+    if (importJob === job) importJob = null
+    if (sm.state === 'organizing') setState('idle')
+    const msg = C.decodeFailureCopy()
+    showImportFailure(msg.text, msg.action, [{ text: '输入文字', onClick: focusQuickInput }])
+    render()
+    return
+  }
+  if (importJob !== job || job.cancelled || startEpoch !== encounterEpoch) {
+    if (importJob === job) importJob = null
+    render()
+    return
+  }
+  let mono
+  try {
+    const channels = []
+    for (let c = 0; c < audio.numberOfChannels; c++) channels.push(audio.getChannelData(c))
+    mono = C.mixToMono(channels)
+  } catch {
+    importJob = null
+    const msg = C.decodeFailureCopy()
+    showImportFailure(msg.text, msg.action, [{ text: '输入文字', onClick: focusQuickInput }])
+    render()
+    return
+  }
+  const duration = mono.length / C.SAMPLE_RATE
+  const durationLimit = C.validateImportFile({ size: file.size, duration })
+  if (!durationLimit.ok) {
+    importJob = null
+    showImportFailure(durationLimit.text, durationLimit.action || '换一个文件', [
+      { text: '输入文字', onClick: focusQuickInput },
+    ])
+    render()
+    return
+  }
+  if (!(duration > 0)) {
+    importJob = null
+    const msg = C.decodeFailureCopy()
+    showImportFailure(msg.text, msg.action, [{ text: '输入文字', onClick: focusQuickInput }])
+    render()
+    return
+  }
+  job.totalSeconds = duration
+  await reset({ fromImport: true })
+  if (importJob !== job || job.cancelled) return
+  const epoch = encounterEpoch
+  group = true
+  extracting = false
+  job.phase = 'transcribing'
+  hideBanner()
+  setState('organizing', { yielding: false, userStop: false })
+  job.timer = setInterval(() => {
+    if (importJob === job && !job.finished) renderCaption()
+  }, 250)
+  renderCaption()
+  const scanner = C.createVadScanner({ sampleRate: C.SAMPLE_RATE })
+  const scanStep = C.SAMPLE_RATE * 4
+  const queue = []
+  let activeWorkers = 0
+  let idleResolve = null
+  const concurrency = C.concurrencyFor(sm.voice?.mode || engine || info?.settings?.asr?.mode || 'local')
+  const workersIdle = () =>
+    activeWorkers === 0 && (job.cancelled || !queue.length)
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          idleResolve = resolve
+        })
+  job.settled = workersIdle
+  job.dropPending = () => {
+    for (const task of queue.splice(0)) job.completed.set(task.index, null)
+  }
+  const pump = () => {
+    while (!job.cancelled && !job.finished && activeWorkers < concurrency && queue.length) {
+      const task = queue.shift()
+      activeWorkers++
+      transcribeTask(task)
+        .catch(() => {})
+        .finally(() => {
+          activeWorkers--
+          pump()
+          if (activeWorkers === 0 && !queue.length) {
+            const resolver = idleResolve
+            idleResolve = null
+            resolver?.()
+          }
+        })
+    }
+  }
+  const transcribeTask = async ({ index, seg, samples }) => {
+    let text = ''
+    let speaker = '未区分'
+    const startedAt = Date.now()
+    try {
+      const result = await call('recognize', recognizeParams(samples))
+      text = C.cleanTranscriptText(result?.text || '')
+      speaker = result?.speaker || '未区分'
+    } catch {
+      if (!job.cancelled) job.failed++
+    }
+    // 已经返回的结果（包括取消那一刻正在跑的段落）照常提交；只丢弃还没开始的排队段。
+    if (job.finished || epoch !== encounterEpoch) return
+    job.completed.set(index, text ? { text, speaker, samples, start: seg.start, startedAt } : null)
+    let added = false
+    while (job.completed.has(job.nextCommit)) {
+      const item = job.completed.get(job.nextCommit)
+      job.completed.delete(job.nextCommit)
+      job.nextCommit++
+      if (!item) continue
+      turns.push({
+        id: nextId++,
+        text: item.text,
+        role: inferSpokenRole(item.text),
+        label: item.speaker || '未区分',
+        speaker: item.speaker || '未区分',
+        samples: item.samples,
+        start: item.start,
+      })
+      added = true
+    }
+    if (added) {
+      renderTurns()
+      if (!job.cancelled) startImportSummarize(job, epoch)
+    }
+    renderCaption()
+    meter()
+  }
+  const addSegments = (segments) => {
+    for (const seg of segments) {
+      const startSample = Math.max(0, Math.min(mono.length, seg.startSample))
+      const endSample = Math.max(startSample + 1, Math.min(mono.length, seg.endSample))
+      queue.push({
+        index: job.nextSegment++,
+        seg: {
+          ...seg,
+          start: startSample / C.SAMPLE_RATE,
+          end: endSample / C.SAMPLE_RATE,
+        },
+        samples: mono.subarray(startSample, endSample),
+      })
+    }
+    pump()
+  }
+  try {
+    for (let offset = 0; offset < mono.length; offset += scanStep) {
+      if (job.cancelled || job.finished) break
+      if (epoch !== encounterEpoch) {
+        job.cancelled = true
+        break
+      }
+      const chunk = mono.subarray(offset, Math.min(mono.length, offset + scanStep))
+      addSegments(scanner.push(chunk, offset))
+      // 以扫描到的音频位置作为进度，而不是按完成顺序累加，避免进度倒退或跳跃。
+      job.heardSeconds = Math.min(job.totalSeconds, (offset + chunk.length) / C.SAMPLE_RATE)
+      seconds = Math.round(job.heardSeconds)
+      meter()
+      if (queue.length > 24) await new Promise((resolve) => setTimeout(resolve, 40))
+      else await yieldToUi()
+    }
+    if (!job.cancelled && !job.finished) {
+      addSegments(scanner.flush(mono.length))
+      pump()
+      await workersIdle()
+      if (!job.cancelled && !job.finished) await finishImport(job, { cancelled: false })
+    }
+  } catch (failure) {
+    if (!job.cancelled && !job.finished) {
+      job.cancelled = true
+      await finishImport(job, { cancelled: true, error: failure })
+    }
+  }
+}
+bind('record', onMainAction)
+bind('pause', togglePause)
+bind('importCancel', cancelImport)
+// #upload 旧按钮在 #moreUpload 包装内，统一由 bindUi 绑定。
+if ($('audioFile'))
+  $('audioFile').onchange = () => {
+    const input = $('audioFile')
+    filePicking = false
+    const file = input.files[0]
+    input.value = ''
+    if (!file || importJob) return
+    guard(() => importAudioFile(file))
+  }
 function helpSection(title, content, open = false) {
   const section = document.createElement('details'),
     body = make('div', undefined, 'help-section-body')
@@ -1542,89 +2781,81 @@ function showHelp() {
   const asr = info?.settings?.asr,
     local = asr?.localProfiles?.find((item) => item.id === asr.activeLocalProfileId),
     api = asr?.profiles?.find((item) => item.id === asr.activeProfileId),
-    asrText =
-      asr?.mode === 'local'
-        ? '本地模型 · ' + (local?.name || '未选择')
+    voiceLabel =
+      info?.voice?.label ||
+      (asr?.mode === 'local'
+        ? '本机 · ' + (local?.name || '未选择')
         : asr?.mode === 'dsh'
-          ? 'DSH 本地语音'
+          ? '本机 · SenseVoice'
           : asr?.mode === 'api'
-            ? '厂商 API · ' + (api?.name || '未选择')
-            : '尚未配置',
-    llmText = info?.llm?.ready
-      ? info.llm.name + ' · ' + info.llm.provider + ' / ' + info.llm.model
-      : '尚未绑定可用模型，可在 LLM 设置中绑定 DSH 会话或配置 API',
+            ? '语音接口 · ' + (api?.name || '未选择')
+            : '语音还没准备好'),
+    textLabel = info?.llm?.ready ? '已就绪' : '未配置（不影响听写和写入）',
     statusCard = make('div', undefined, 'help-status'),
     content = [
       helpSection(
         '一分钟开始',
         [
           helpSteps([
-            '从 DSH 左侧栏点击“门诊听记”，或在标准会话输入 /clinic。再次点击会唤起已经打开的窗口。',
-            '助手可独立工作。点击“选择窗口”，直接点选有画面预览的窗口卡片；不要求病历上有门诊号。需要离线练习时可点“内置模拟病历”。切换患者前请先点“新接诊”。',
-            '点击“载入示例”体验文字流程，也可以点击“开始录音”或“导入录音”。首次使用麦克风时允许系统权限。',
-            '在“问诊原文”中核对转写、修改明显错误；草稿里的黄色候选可点“核对原话”确认属于患者后勾选。在“病历草稿”中查看六栏内容、核对提醒和每一栏的原话依据。',
-            '内置模拟表可以勾选“病历上预览”，绿色文字只是临时预览，不会写入病历；外部窗口按当前画面识别输入栏，请保持要填写的内容清晰可见。',
-            '确认后点击“确认填写”。助手逐栏写入并回读成功数量；按 Esc 可中止后续动作，已经写入的内容需要单独撤销。',
+            '打开浮窗不会自动打开或绑定病历窗口。先在电脑上打开「门诊病历」，再点“更多… → 绑定病历窗口”选择它，识别完六栏后顶栏会显示“写入：门诊病历”。要离线练习，可在绑定弹窗里点“内置模拟病历”手动打开。',
+            '第一步：点“开始问诊”（或按空格），直接说话；字幕带会滚动显示最近两句，停顿后六栏草稿自动更新，不用点击。',
+            '第二步：点“结束问诊”。等转写完成并自动整理草稿，病历上会先出现浅绿预览；若已配置文字整理，会在后台安静核对原文，没配也不影响继续。',
+            '第三步：核对黄色“拿不准”的栏（点栏下“确认无误”直接确认，或点“忽略”本次不写；想看依据可点“看原话”），已有内容的栏会保留原内容。然后点“写入病历”（或 Ctrl+Enter），会像医生逐字填写一样一栏一栏写入。',
+            '写入时如果有键鼠操作，会先让给你并显示“已让位给你 · 继续 / 撤销”；按 Esc 可立即停止，停在当前位置，已完整写入的栏仍可整批撤销。',
+            '写入完成后底栏主按钮变成“再次填入”：留在当前患者，病历里哪栏为空就再填哪栏（比如在病历里清空某栏后再填）。要换下一位患者，请点顶栏或“更多…”里的“新接诊”。',
+            '顶栏出现“新接诊”表示工作站换了患者，或医生写完后要接诊下一位，点一下清空本次并绑定新患者，不会弹确认。',
+            '“更多…”里保留了问诊原文、参考书、导入录音、载入示例、绑定病历窗口、设置、使用帮助和撤销等全部入口；打开二级页不会打断后台录音或写入。',
           ]),
           make(
             'p',
-            '填写后如果医生没有改动这一批字段，可点击“撤销填写”整批恢复；只要有人工修改，整批撤销会被阻止。',
+            '写入后 10 秒内可点提示条上的“撤销”整批恢复；若写入后人工改过其中某一栏，为保护人工修改，整批撤销会被拒绝并说明原因。',
           ),
         ],
         true,
       ),
-      helpSection('配置语音识别 ASR', [
-        make('p', '点击标题栏的设置图标，进入“语音识别 ASR”。有三种来源：'),
+      helpSection('听写与文字整理', [
         helpSteps([
-          '本地模型：适合离线使用。可以添加 SenseVoice、Paraformer、Whisper、Transducer/Zipformer。填写模型目录和组件文件后，点击“测试当前配置”检查路径和格式。',
-          'Qwen3-ASR：选择“Qwen3-ASR（本地 Python）”预设，填写完整模型目录和安装了 torch、qwen-asr 的专用 Python 解释器。CPU 建议 float32；支持 CUDA 的环境可选 GPU 精度。',
-          'DSH 本地语音：复用 DSH 已准备的本地 SenseVoice。',
-          '厂商 API：添加 OpenAI 兼容供应商，填写 API 地址、模型、语言和 API Key。启用后每个录音分段会发送到该服务。',
+          '打开浮窗会自动选好听写方式：上次成功用过的本机听写 → 本机已准备好的听写 → 已配置的语音接口。不需要先选语言、选文件或选示例。',
+          '需要更换时，点标题栏的设置图标进入“语音听写”。可以添加本机听写或语音接口，点“测试当前配置”检查是否可用；密钥只保存在本机并加密，页面只显示是否已保存和末四位。',
+          '没准备好时，字幕带旁会出现“语音还没准备好 · 去准备”，不拦着问诊；也可以点“键入文字”，直接粘贴“医生：… / 患者：…”的模拟对话，走同一套整理、预览和写入。',
+          '文字整理没配置时会安静跳过，只按本地规则整理草稿；配置后结束问诊会自动核对原文。涉及眼别、数字、否定词的改动会留给你在“问诊原文”里逐句确认。',
         ]),
         make(
           'p',
-          'API Key 使用系统安全存储加密，页面只显示“已保存”和末四位提示。“测试当前配置”不会发送病历文本：本地模型检查文件或加载模型，厂商接口只发送 1 秒静音。',
+          '录音只在本次问诊中临时使用，不保存到磁盘。只有模拟转写文字会发给已配置的服务；没有配置时不会外发任何内容。',
         ),
       ]),
-      helpSection('配置语言模型 LLM', [
-        helpSteps([
-          '默认预填 DeepSeek 官方接口和 deepseek-flash。填写 API Key 并保存。也可选择 DSH 当前模型并绑定。',
-          '如果同时存在多个活动 DSH 会话，绑定按钮会停止并要求只保留目标会话，避免绑到错误会话。',
-          '也可以切换到“OpenAI 兼容 API”，添加 DeepSeek、OpenAI、本地 Ollama/vLLM 或自定义供应商。',
-          '“文字纠错”发送模拟转写和角色。“AI 提取”在全部未区分时只发模拟转写，有角色标注时另发角色和六栏草稿。每次均需确认。',
-        ]),
-        make('p', '核对原值、建议和证据后逐项采用或保留。采用只更新草稿，工作站仍需另行确认填写。'),
-      ]),
-      helpSection('填写边界与隐私', [
+      helpSection('写入边界与隐私', [
         make(
           'p',
-          '助手只允许填写主诉、现病史、既往史、过敏史、体格检查、辅助检查结果六栏。诊断、处置、处方和签名始终由医生手动完成。',
+          '只允许写入主诉、现病史、既往史、过敏史、体格检查、辅助检查结果六栏。诊断、处置、处方和签名始终由医生本人填写，这里不会碰。',
         ),
         helpSteps([
-          '患者身份不匹配、目标控件不唯一、已有原文或页面出现弹框时，填写会停止。',
-          '眼别、数字、单位、否定和改口必须结合原话核对；不确定内容会留空或提示，而不是猜测。',
-          '本项目仅供仿真演练。导入真实录音、病历或身份信息前，必须获得医院批准并完成隐私评审。',
-          '标题栏图钉锁定窗口位置；再次点击解锁。右侧设置图标管理 ASR/LLM，问号打开本帮助。',
+          '已有内容的栏一律跳过并显示“保留原内容”，不会覆盖；写入后回读对不上会立刻停下并给出一句人话。',
+          '拿不准的栏（内容没把握、说话人没分清、家属转述）会标黄且默认不写入，点“看原话”核对后才会写入，或点“忽略”本次不写。',
+          '工作站换患者后写入会锁住并提示，点“新接诊”绑定新患者后才能继续；病历上有弹窗时也会先停下等你关闭。',
+          '眼别、数字、单位、否定和改口要结合原话核对；本项目只用于仿真演练，不连接真实医院系统。',
+        ]),
+      ]),
+      helpSection('“更多…”里的入口', [
+        helpSteps([
+          '问诊原文：查看全程文字、回听录音、调整每句话是谁说的、编辑全文、逐句保留原文或撤销纠偏。',
+          '参考书：检索和导入参考资料，引用内容与患者原话分开显示。',
+          '导入录音、载入示例：没有麦克风或想复测时使用，导入后同样自动整理草稿。',
+          '绑定病历窗口：沿用的是原来的“外部窗口识别”流程——列出当前可见窗口的缩略图，点选病历窗口后按弹窗底部通栏的“确认并识别”看清六栏；要换窗口时再点一次“绑定病历窗口”重新选择即可。',
+          '撤销：可整批撤销最近一次写入；在提示条上点“撤销”更快捷。',
         ]),
       ]),
       helpSection('常见问题', [
-        make('p', '点击启动按钮没有窗口：确认 DSH 插件已启用；仍无反应时重启 DSH。'),
-        make(
-          'p',
-          '录音不可用：打开设置检查当前 ASR 来源，并点击“测试当前配置”。本地模型还要确认模型目录、组件文件名和运行设备。',
-        ),
-        make(
-          'p',
-          'Qwen3-ASR 加载失败：确认模型目录包含 config.json 和 model.safetensors，Python 环境能导入 torch 与 qwen_asr。',
-        ),
-        make('p', '模型复核按钮不可用：在 LLM 设置中绑定当前 DSH 会话，或保存一个完整的兼容 API 配置。'),
-        make(
-          'p',
-          '转写正确但草稿不完整：当前本地规则仍可能漏掉口语表达。请先修改问诊原文，再重新生成草稿，必要时使用模型复核并逐项确认。',
-        ),
+        make('p', '启动后没有自动打开门诊病历：先在电脑上打开「门诊病历」，再点“更多… → 绑定病历窗口”选择它即可。'),
+        make('p', '点“开始问诊”提示语音还没准备好：点“去准备”检查听写方式，或直接点“键入文字”继续。'),
+        make('p', '结束问诊后说没听到可用内容：可以查看问诊原文，或直接键入/粘贴一段对话重新整理。'),
+        make('p', '某栏标黄不能写：这一栏拿不准，点栏下“确认无误”直接确认（或点“看原话”核对后确认），或点“忽略”本次不写。'),
+        make('p', '撤销被拒绝：写入后该栏被人工改过，为保护你的修改不会整批撤销；可以直接手动改回。'),
+        make('p', '写入写到一半停下：点“继续”接着写，或点“撤销”清掉已完整写入的栏；停在半个字的那一栏请核对后手动补全。'),
       ]),
     ]
-  statusCard.append(make('b', '当前配置'), make('p', 'ASR：' + asrText), make('p', 'LLM：' + llmText))
+  statusCard.append(make('b', '当前状态'), make('p', '当前听写：' + voiceLabel), make('p', '文字整理：' + textLabel))
   content.unshift(statusCard)
   modal('使用帮助', content, [button('知道了', close, 'primary')])
   $('modal').classList.add('help-modal')
@@ -1651,7 +2882,7 @@ const asrPresets = [
     { name: 'DeepSeek API', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
     { name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
     { name: '本地兼容服务', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
-    { name: '自定义模型', baseUrl: '', model: '' },
+    { name: '自定义服务', baseUrl: '', model: '' },
   ],
   localAsrPresets = [
     {
@@ -1742,7 +2973,7 @@ function inputControl(value, type = 'text', placeholder = '') {
 function settingsTabs() {
   const tabs = make('div', undefined, 'settings-tabs'),
     asr = make('button', '语音识别 ASR', 'settings-tab' + (settingsUi.tab === 'asr' ? ' active' : '')),
-    llm = make('button', '语言模型 LLM', 'settings-tab' + (settingsUi.tab === 'llm' ? ' active' : ''))
+    llm = make('button', '语言服务 LLM', 'settings-tab' + (settingsUi.tab === 'llm' ? ' active' : ''))
   for (const tab of [asr, llm]) tab.type = 'button'
   asr.onclick = () => {
     settingsUi.tab = 'asr'
@@ -1802,7 +3033,7 @@ function profileManager(kind) {
     row.type = 'button'
     row.append(
       make('b', profile.name || '未命名供应商'),
-      make('span', (profile.model || '未填写模型') + (profile.hasKey ? ' · 密钥已保存' : '')),
+      make('span', (profile.model || '未填写服务') + (profile.hasKey ? ' · 密钥已保存' : '')),
     )
     if (active) row.append(make('em', '当前'))
     row.onclick = () => {
@@ -1830,7 +3061,7 @@ function profileManager(kind) {
   const form = make('div', undefined, 'settings-provider-form'),
     name = inputControl(profile.name, 'text', '例如：院内语音服务'),
     baseUrl = inputControl(profile.baseUrl, 'url', 'https://api.example.com/v1'),
-    model = inputControl(profile.model, 'text', '供应商的模型名称'),
+    model = inputControl(profile.model, 'text', '供应商的服务名称'),
     apiKey = inputControl(
       '',
       'password',
@@ -1849,7 +3080,7 @@ function profileManager(kind) {
   form.append(
     settingsField('显示名称', name),
     settingsField('API 地址', baseUrl, '自动补全接口路径。更换地址后需重新填写密钥。'),
-    settingsField('模型名称', model),
+    settingsField('服务名称', model),
   )
   let language
   if (kind === 'asr') {
@@ -1934,7 +3165,7 @@ function localProfileManager() {
       )
     row.type = 'button'
     row.append(
-      make('b', profile.name || '未命名本地模型'),
+      make('b', profile.name || '未命名本地服务'),
       make(
         'span',
         (typeNames[profile.modelType] || profile.modelType) + ' · ' + profile.provider.toUpperCase(),
@@ -1949,7 +3180,7 @@ function localProfileManager() {
     list.append(row)
   }
   const presets = make('div', undefined, 'preset-row')
-  presets.append(make('span', '添加本地模型'))
+  presets.append(make('span', '添加本地服务'))
   for (const preset of localAsrPresets) {
     const add = make('button', preset.name, 'preset-chip')
     add.type = 'button'
@@ -1966,8 +3197,8 @@ function localProfileManager() {
       profile[key] = value
     },
     form = make('div', undefined, 'settings-provider-form'),
-    name = inputControl(profile.name, 'text', '例如：院内眼科专科模型'),
-    modelDir = inputControl(profile.modelDir, 'text', '留空使用助手内置模型目录'),
+    name = inputControl(profile.name, 'text', '例如：院内眼科专科服务'),
+    modelDir = inputControl(profile.modelDir, 'text', '留空使用系统内置服务目录'),
     threads = inputControl(profile.threads, 'number'),
     provider = selector(
       [
@@ -2014,13 +3245,13 @@ function localProfileManager() {
   if (profile.modelType !== 'qwen3-asr')
     commonFields.push(
       settingsField(
-        '模型目录',
+        '服务目录',
         directoryRow,
-        '可填绝对路径；内置模型目录可留空。组件文件可以是相对模型目录的文件名，也可直接填写绝对路径。',
+        '可填绝对路径；内置服务目录可留空。组件文件可以是相对服务目录的文件名，也可直接填写绝对路径。',
       ),
     )
   commonFields.push(
-    settingsField('模型类型', modelType),
+    settingsField('服务类型', modelType),
     settingsField('运行设备', provider),
     settingsField('推理线程', threads, 'CPU 建议 2～8；CUDA 需要系统实际安装对应运行库。'),
   )
@@ -2038,7 +3269,7 @@ function localProfileManager() {
     language.onchange = () => update('language', language.value)
     itn.onchange = () => update('useInverseTextNormalization', itn.checked)
     form.append(
-      fileField('模型文件', 'modelFile', 'model.int8.onnx'),
+      fileField('服务文件', 'modelFile', 'model.int8.onnx'),
       fileField('词表文件', 'tokensFile', 'tokens.txt'),
       settingsField('识别语言', language),
       settingsField(
@@ -2049,7 +3280,7 @@ function localProfileManager() {
     )
   } else if (profile.modelType === 'paraformer') {
     form.append(
-      fileField('模型文件', 'modelFile', 'model.onnx'),
+      fileField('服务文件', 'modelFile', 'model.onnx'),
       fileField('词表文件', 'tokensFile', 'tokens.txt'),
     )
   } else if (profile.modelType === 'whisper') {
@@ -2072,7 +3303,7 @@ function localProfileManager() {
       fileField('Decoder 文件', 'decoderFile', 'decoder.onnx'),
       settingsField('识别语言', language),
       settingsField('任务', task),
-      settingsField('尾部填充', tail, '通常为 1000；-1 表示使用模型默认值。'),
+      settingsField('尾部填充', tail, '通常为 1000；-1 表示使用服务默认值。'),
     )
   } else if (profile.modelType === 'transducer') {
     form.append(
@@ -2105,7 +3336,7 @@ function localProfileManager() {
     tokens.oninput = () => update('maxNewTokens', tokens.value)
     form.append(
       settingsField(
-        '模型目录',
+        '服务目录',
         directoryRow,
         '必须是完整 Qwen3-ASR 目录，包含 config.json、model.safetensors、tokenizer 与预处理配置。',
       ),
@@ -2125,11 +3356,11 @@ function localProfileManager() {
             'outline compact',
           ),
         ),
-        '需安装匹配的 PyTorch 与 qwen-asr；模型加载和推理都在该 Python 进程中完成。',
+        '需安装匹配的 PyTorch 与 qwen-asr；服务加载和推理都在该 Python 进程中完成。',
       ),
       settingsField('计算精度', dtype),
       settingsField('识别语言', language),
-      settingsField('最大生成 Token', tokens),
+      settingsField('最大生成长度', tokens),
     )
   }
   const actions = make('div', undefined, 'settings-inline-actions'),
@@ -2144,7 +3375,7 @@ function localProfileManager() {
   }
   actions.append(copy)
   if (!profile.builtIn) {
-    const remove = make('button', '删除此模型', 'link danger')
+    const remove = make('button', '删除此服务', 'link danger')
     remove.type = 'button'
     remove.onclick = () => {
       deleteLocalProfile(profile.id)
@@ -2163,13 +3394,13 @@ function asrSettingsPanel() {
       draft.localProfiles?.find((item) => item.id === draft.activeLocalProfileId) || draft.localProfiles?.[0],
     panel = make('div', undefined, 'settings-panel')
   panel.append(
-    make('h4', '语音识别引擎'),
+    make('h4', '语音识别方式'),
     modeCard({
       value: 'local',
-      title: '本地模型',
+      title: '本地服务',
       desc: localActive
         ? localActive.name + ' · ' + localActive.modelType + ' · 音频不离开本机'
-        : '尚未配置本地模型',
+        : '尚未配置本地服务',
       active: draft.mode === 'local',
       onClick: () => {
         draft.mode = 'local'
@@ -2178,8 +3409,8 @@ function asrSettingsPanel() {
     }),
     modeCard({
       value: 'dsh',
-      title: 'DSH 本地模型',
-      desc: caps.dshAsrReady ? '使用 DSH 当前 SenseVoice' : '当前 DSH 会话尚未启用本地语音',
+      title: 'DSH 本地服务',
+      desc: caps.dshAsrReady ? '使用 DSH 当前 SenseVoice' : '当前 DSH 连接尚未启用本地语音',
       active: draft.mode === 'dsh',
       onClick: () => {
         draft.mode = 'dsh'
@@ -2203,8 +3434,8 @@ function asrSettingsPanel() {
       make(
         'p',
         caps.localAsrReady
-          ? '助手内置模型目录已准备。自定义模型请填写 sherpa-onnx 导出的 ONNX 文件，并可先点击“测试当前配置”检查路径和模型类型。'
-          : '助手内置模型尚未准备；你可以先运行语音准备脚本，或在下方填写自己的本地模型目录。',
+          ? '系统内置服务目录已准备。自定义服务请填写 sherpa-onnx 导出的 ONNX 文件，并可先点击“测试当前配置”检查路径和服务类型。'
+          : '系统内置服务尚未准备；你可以先运行语音准备脚本，或在下方填写自己的本地服务目录。',
         'settings-note',
       ),
     )
@@ -2213,8 +3444,8 @@ function asrSettingsPanel() {
       make(
         'p',
         caps.dshAsrReady
-          ? '将使用当前 DSH 会话提供的本地 SenseVoice，不自动发送到云端。'
-          : '请先在 DSH 语音输入中准备本地 SenseVoice，或切换为本地模型/厂商 API。',
+          ? '将使用当前 DSH 连接提供的本地 SenseVoice，不自动发送到云端。'
+          : '请先在 DSH 语音输入中准备本地 SenseVoice，或切换为本地服务/厂商 API。',
         'settings-note',
       ),
     )
@@ -2234,11 +3465,11 @@ function llmSettingsPanel() {
     dsh = caps.dshLlm,
     panel = make('div', undefined, 'settings-panel')
   panel.append(
-    make('h4', '语言模型来源'),
+    make('h4', '语言服务来源'),
     modeCard({
       value: 'dsh',
-      title: 'DSH 当前模型',
-      desc: dsh ? dsh.provider + ' / ' + dsh.model : '点击下方按钮绑定正在使用的 DSH 会话模型',
+      title: 'DSH 当前服务',
+      desc: dsh ? dsh.provider + ' / ' + dsh.model : '点击下方按钮绑定正在使用的 DSH 连接服务',
       active: draft.mode === 'dsh',
       onClick: () => {
         draft.mode = 'dsh'
@@ -2259,15 +3490,15 @@ function llmSettingsPanel() {
   if (draft.mode === 'dsh') {
     panel.append(
       button(
-        dsh ? '重新绑定当前 DSH 会话模型' : '绑定当前 DSH 会话模型',
+        dsh ? '重新绑定当前 DSH 连接服务' : '绑定当前 DSH 连接服务',
         bindSessionModel,
         'primary settings-bind',
       ),
       make(
         'p',
         dsh
-          ? '使用 DSH 当前模型。文字纠错与草稿复核均需逐次确认。'
-          : '按钮会读取当前唯一活动 DSH 会话的模型。若同时存在多个活动会话，请只保留目标会话后重试。',
+          ? '使用 DSH 当前服务。文字校对与草稿复核均需逐次确认。'
+          : '按钮会读取当前唯一活动 DSH 连接的服务。若同时存在多个活动连接，请只保留目标连接后重试。',
         'settings-note',
       ),
     )
@@ -2283,7 +3514,7 @@ function llmSettingsPanel() {
   panel.append(
     make(
       'p',
-      '文字纠错与六栏草稿复核共用当前模型。每次发送前均需确认，修改眼别、数字或否定词的建议需手工核对。',
+      '文字校对与六栏草稿复核共用当前服务。每次发送前均需确认，修改眼别、数字或否定词的建议需手工核对。',
       'settings-note',
     ),
   )
@@ -2303,21 +3534,34 @@ async function bindSessionModel() {
     settingsUi.notice = {
       text: result.llm.ready
         ? '已绑定 ' + result.llm.provider + ' / ' + result.llm.model + '，请保存设置以使用。'
-        : result.llm.reason || '当前 DSH 会话模型不可用。',
+        : result.llm.reason || '当前 DSH 连接服务不可用。',
       error: !result.llm.ready,
     }
     update()
   } catch (error) {
-    settingsUi.notice = { text: error.message || '绑定当前 DSH 会话模型失败。', error: true }
+    settingsUi.notice = { text: error.message || '绑定当前 DSH 连接服务失败。', error: true }
   }
   renderSettings()
 }
 function renderSettings() {
   if (!settingsUi) return
   const detail = $('detail')
+  const targetInput = inputControl(
+    settingsUi.draft.targetExePath || '',
+    'text',
+    '留空自动查找上一级目录的门诊病历.exe',
+  )
+  targetInput.oninput = () => {
+    settingsUi.draft.targetExePath = targetInput.value
+  }
   detail.replaceChildren(
     settingsTabs(),
     settingsUi.tab === 'asr' ? asrSettingsPanel() : llmSettingsPanel(),
+    settingsField(
+      '门诊病历程序路径',
+      targetInput,
+      '留空时会自动查找上一级目录的门诊病历.exe。',
+    ),
     make(
       'p',
       '配置保存在本机 ClinicLab 数据目录。API Key 使用操作系统安全存储加密，页面只显示是否已保存。',
@@ -2360,11 +3604,13 @@ async function saveDraft() {
         profiles: cleanProfiles(draft.llm.profiles),
         activeProfileId: draft.llm.activeProfileId,
       },
+      targetExePath: draft.targetExePath || '',
     })
   settingsUi.draft = result.settings
   info.settings = result.settings
   info.llm = result.llm
   info.model = result.llm.ready ? result.llm : null
+  if (result.target) info.target = result.target
   clearCorrections()
   clearReview()
   engine = result.settings.asr.mode
@@ -2395,7 +3641,7 @@ async function testSettings() {
 async function saveSettings() {
   await saveDraft()
   close()
-  status(info.llm.ready ? '配置已保存，当前模型 ' + info.llm.model + '。' : '配置已保存。' + info.llm.reason)
+  status(info.llm.ready ? '配置已保存，当前服务 ' + info.llm.model + '。' : '配置已保存。' + info.llm.reason)
 }
 async function openSettings(tabName) {
   const current = await call('settings')
@@ -2409,7 +3655,7 @@ async function openSettings(tabName) {
     },
     notice: null,
   }
-  modal('助手设置', [make('div', '正在加载配置…', 'sub')], [])
+  modal('设置', [make('div', '正在加载配置…', 'sub')], [])
   $('modal').classList.add('settings-modal')
   renderSettings()
 }
@@ -2417,19 +3663,24 @@ bind('settings', () => openSettings())
 function voiceNote() {
   const asr = info.settings?.asr || { mode: engine },
     profile = asr.profiles?.find((item) => item.id === asr.activeProfileId),
-    asrLabel =
-      asr.mode === 'local'
-        ? '本地 ASR · ' +
-          (asr.localProfiles?.find((item) => item.id === asr.activeLocalProfileId)?.name || '未选择模型')
+    local = asr.localProfiles?.find((item) => item.id === asr.activeLocalProfileId),
+    voiceLabel =
+      info.voice?.label ||
+      (asr.mode === 'local'
+        ? '本机 · ' + (local?.name || '未选择')
         : asr.mode === 'dsh'
-          ? 'DSH 本地 SenseVoice'
-          : '厂商 ASR · ' + (profile?.name || '未选择')
-  $('voiceNote').textContent =
-    asrLabel +
-    '。' +
-    (info.llm?.ready
-      ? 'LLM：' + info.llm.name + ' / ' + info.llm.model + '。'
-      : info.llm?.reason || 'LLM 尚未就绪，可在助手设置中配置。')
+          ? '本机 · SenseVoice'
+          : asr.mode === 'api'
+            ? '语音接口 · ' + (profile?.name || '未选择')
+            : '语音还没准备好')
+  const voiceNoteEl = $('voiceNote')
+  if (voiceNoteEl)
+    voiceNoteEl.textContent =
+      '当前听写：' +
+      voiceLabel +
+      '。文字整理：' +
+      (info.llm?.ready ? '已就绪' : '未配置，不影响听写和写入病历') +
+      '。'
 }
 bind('fold', async () => {
   await call('compact', true)
@@ -2461,99 +3712,608 @@ bind('quit', () =>
     call('quit'),
   ),
 )
-async function execute(request) {
-  busy = true
+// ===== 外部窗口识别（绑定病历窗口时才读取目标画面，不在启动时自动连接） =====
+async function refreshExeLook() {
+  if (!clinicApi || selecting || busy || sm.state === 'writing') return
+  selecting = true
   update()
-  status(request.undo ? '正在撤销上次填写…' : '正在查看窗口并填写…')
   try {
-    const result = await call('batch', request)
-    await observe()
-    if (result.error)
-      status((result.written.length ? '已完成 ' + result.written.length + ' 项。' : '') + result.error, true)
-    else
-      status(
-        (request.undo ? '已撤销 ' : '已填入并回读 ') +
-          result.written.length +
-          ' 项' +
-          (result.skipped.length ? '，跳过已有内容 ' + result.skipped.length + ' 项' : '') +
-          '。',
-      )
-  } finally {
-    busy = false
+    const result = await call('target', { action: 'refresh' })
+    state = bound = result
+    sm.patientChanged = false
     changed()
+    if (result?.needsLook || result?.lookError) {
+      showTargetNotice('还没看清门诊病历上的栏目，请点一下「再看一眼门诊病历」。', {
+        retry: true,
+        simulator: true,
+      })
+    } else {
+      hideTargetNotice()
+      status('已看清门诊病历，可以核对后写入。')
+    }
+  } catch (error) {
+    showTargetNotice('还没看清门诊病历上的栏目，请点一下「再看一眼门诊病历」。', {
+      retry: true,
+      simulator: true,
+    })
+    status(humanError(error), true)
+  } finally {
+    selecting = false
+    update()
   }
 }
-bind('fill', async () => {
-  if (busy) return call('stop')
-  await observe()
-  if (state.source === 'none') return chooseTarget()
-  if ($('fill').disabled) return
-  const fields = chosen(),
-    visit = state.id, targetToken = state.token,
-    token = revision
-  const scene = [state.title, state.name, visit].filter(Boolean).join(' · ') || '已选窗口'
-  const body = [make('p', scene, 'meta')]
-  for (const [k, v] of Object.entries(fields)) body.push(make('b', info.labels[k]), make('p', v))
-  if (state.source === 'cua') {
-    body.push(make('p', 'DSH · 视觉识别与键鼠填写。将激活所选窗口，查看画面后逐栏点击输入；请勿操作键鼠，按 Esc 停止。仅限模拟资料，工具日志可能记录文本。', 'advice'))
+// ===== 抽屉与全屏二级页（不打断后台录音/写入） =====
+function toggleDrawer(force) {
+  const drawer = $('moreDrawer')
+  if (!drawer) return
+  const open = typeof force === 'boolean' ? force : drawer.hidden
+  drawer.hidden = !open
+}
+function closeDrawer() {
+  const drawer = $('moreDrawer')
+  if (drawer) drawer.hidden = true
+}
+function openSecondary(name) {
+  const sec = $('secondary')
+  closeDrawer()
+  currentTab = name
+  if (sec) {
+    sec.hidden = false
+    const title = $('secondaryTitle')
+    if (title) title.textContent = name === 'books' ? '参考书' : '问诊原文'
+    for (const n of ['notes', 'books']) {
+      const el = $(n)
+      if (el) el.hidden = n !== name
+    }
+    const main = document.querySelector('#shell main')
+    if (main && sec.contains($('notes'))) main.hidden = true
+    const back = $('secondaryBack')
+    if (back) back.focus()
+  } else {
+    tab(name)
   }
-  if (state.source === 'dom' && draftVisit && draftVisit !== visit) body.unshift(make('p', '注意：此草稿曾关联 ' + draftVisit + '，当前为 ' + visit + '。请确认是同一份模拟记录，否则返回并开始新接诊。', 'advice'))
-  if (draft?.warnings.length) body.push(make('p', draft.warnings.join('\n'), 'advice'))
-  body.push(make('p', '只填写空栏，不提交或签名。填写过程中按 Esc 可停止。', 'sub'))
-  modal('核对后填写 ' + Object.keys(fields).length + ' 项', body, [
-    button('返回修改', close, 'outline'),
-    button(
-      '核对无误，填入',
-      async () => {
-        close()
-        await observe()
-        if (
-          token !== revision || targetToken !== state.token ||
-          locked ||
-          state.blocked ||
-          working() ||
-          JSON.stringify(chosen()) !== JSON.stringify(fields)
-        )
-          throw Error('病历或草稿发生变化，请重新核对。')
-        await execute({ visit, fields, token: targetToken })
-      },
-      'primary',
-    ),
-  ])
-})
-bind('undo', () =>
-  confirmAction('撤销上次填写？', '仅撤销本次患者最近一次由助手写入、且之后未修改的字段。', '撤销填写', () =>
-      execute({ visit: state.id, token: state.token, undo: true }),
-  ),
-)
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && busy) {
-    e.preventDefault()
-    guard(() => call('stop'))
+}
+function closeSecondary() {
+  const sec = $('secondary')
+  if (sec) sec.hidden = true
+  const main = document.querySelector('#shell main')
+  if (main) main.hidden = false
+  currentTab = 'draft'
+}
+function focusQuickInput() {
+  const q = $('quickInput')
+  if (q) {
+    const wrap = $('quickInputWrap')
+    if (wrap) wrap.hidden = false
+    const toggle = $('quickToggle')
+    if (toggle) toggle.setAttribute('aria-expanded', 'true')
+    q.focus()
+    q.scrollIntoView({ block: 'nearest' })
+  } else {
+    openSecondary('notes')
+    $('script')?.focus()
   }
-})
-window.clinic.progress(({ key, undo, stop, needsFocus }) => {
-  if (stop) {
-    if (busy) guard(() => call('stop'))
+}
+function toggleQuickInput() {
+  const wrap = $('quickInputWrap')
+  const toggle = $('quickToggle')
+  if (!wrap) return
+  wrap.hidden = !wrap.hidden
+  if (toggle) toggle.setAttribute('aria-expanded', String(!wrap.hidden))
+  if (!wrap.hidden) $('quickInput')?.focus()
+}
+
+// ===== 快速文字输入：与语音走同一套整理流程 =====
+let bootDoneResolve
+const bootDone = new Promise((resolve) => (bootDoneResolve = resolve))
+async function submitQuickText() {
+  await bootDone
+  const input = $('quickInput')
+  const text = input?.value?.trim()
+  if (!text) return
+  if (sm.state === 'writing' || sm.state === 'organizing') return
+  try {
+    const data = await call('extract', text)
+    const incoming = (data.turns || []).map((t) => ({ ...t, id: nextId++ }))
+    if (sm.state === 'listening') {
+      turns.push(...incoming)
+      renderTurns()
+      await summarize().catch(() => {})
+      if (input) input.value = ''
+      return
+    }
+    await reset()
+    turns = incoming
+    renderTurns()
+    if (input) input.value = ''
+    setState('organizing')
+    await organizeCurrent(sm.organizeEpoch)
+  } catch (e) {
+    showBanner(humanError(e), [{ text: '知道了', onClick: hideBanner }], true)
+  }
+}
+async function organizeCurrent(epoch) {
+  try {
+    await summarize()
+  } catch (e) {
+    extractionError = '草稿整理没完成，原文已保留。' + humanError(e)
+  }
+  if (epoch !== sm.organizeEpoch) return
+  const hasContent =
+    turns.some((t) => (t.text || '').trim()) || Object.values(draft?.fields || {}).some((v) => (v || '').trim())
+  if (!hasContent) {
+    setState('error')
+    showBanner('这次没有可用内容。可以查看原文，或直接输入文字。', [
+      { text: '查看原文', onClick: () => openSecondary('notes') },
+      { text: '输入文字', onClick: focusQuickInput },
+    ], true)
     return
   }
-  if (needsFocus) return status('请在 10 秒内单击病历的「' + info.labels[key] + '」输入框，核对焦点后继续。Esc 停止。', true)
-  status((undo ? '正在撤销' : '正在填写') + info.labels[key] + '…')
-})
+  setState('ready')
+  if (Object.keys(chosen()).length) hideBanner()
+  else
+    showBanner('没有可写入的空栏：拿不准的栏请先核对，已有内容的栏会保留。', [
+      { text: '查看原文', onClick: () => openSecondary('notes') },
+    ])
+  if (info.llm?.ready) void autoProofread(epoch)
+}
+
+// ===== 主路径第 3 步：写入病历（无二次确认，契约 §1.3/§3.2） =====
+function undoBannerActions(count) {
+  return [
+    { text: '撤销', onClick: () => undoBatch() },
+    { text: '知道了', onClick: hideBanner },
+  ]
+}
+async function writeChart() {
+  // error 态允许横幅里的「重试」继续走同一套写入前检查。
+  if (sm.state !== 'ready' && sm.state !== 'error') return
+  let ws
+  try {
+    ws = await call('inspect')
+  } catch (e) {
+    setState('error')
+    showBanner(humanError(e), [{ text: '重试', onClick: writeChart }], true)
+    return
+  }
+  state = ws
+  if (ws.source === 'none') {
+    setState('ready')
+    showBanner('还没有绑定病历窗口：点「更多… → 绑定病历窗口」选择已打开的门诊病历后再写入。', [
+      { text: '绑定病历窗口', onClick: () => selectTarget('list') },
+      { text: '知道了', onClick: hideBanner },
+    ])
+    render()
+    return
+  }
+  if (ws.needsLook || ws.lookError) {
+    showTargetNotice('还没看清门诊病历上的栏目，请点一下「再看一眼门诊病历」。', {
+      retry: true,
+      simulator: true,
+    })
+    render()
+    return
+  }
+  sm.patientChanged = !!(ws.source === 'dom' && bound?.id && ws.id && ws.id !== bound.id && (turns.length || draft))
+  const visitMismatch = !!(sm.draftVisit && ws.id && sm.draftVisit !== ws.id)
+  if (sm.patientChanged || visitMismatch) {
+    setState('error')
+    showBanner(
+      visitMismatch
+        ? '当前工作站是 ' + ws.id + '，本次问诊属于 ' + sm.draftVisit + '，不能写入。请点「新接诊」。'
+        : '工作站已切换患者，请先点「新接诊」。',
+      [
+        { text: '新接诊', onClick: newEncounter },
+        { text: '查看原文', onClick: () => openSecondary('notes') },
+      ],
+      true,
+    )
+    render()
+    return
+  }
+  if (ws.blocked) {
+    setState('error')
+    showBanner('病历上有弹窗，请先关闭后再写入。', [{ text: '知道了', onClick: hideBanner }], true)
+    return
+  }
+  const fields = chosen()
+  const keys = Object.keys(fields)
+  if (!keys.length) {
+    showBanner('没有可写入的空栏：拿不准的栏请先核对，已有内容的栏会保留。', [
+      { text: '知道了', onClick: hideBanner },
+    ])
+    return
+  }
+  const visit = ws.id
+  const token = ws.token
+  sm.writeSeq++
+  const seq = sm.writeSeq
+  sm.userStop = false
+  sm.undoAfterStop = false
+  sm.yielding = false
+  sm.writeKey = ''
+  sm.writeProgress = { index: 0, total: keys.length, count: 0, message: '' }
+  hideBanner()
+  setState('writing')
+  let result
+  try {
+    // paced 默认 true；节奏由主进程/写入层实现，B 不重复实现（契约 §4）。
+    result = await call('batch', { visit, token, fields, paced: true })
+  } catch (e) {
+    if (seq !== sm.writeSeq) return
+    setState('error')
+    showBanner(humanError(e), [{ text: '重试', onClick: writeChart }], true)
+    return
+  }
+  if (seq !== sm.writeSeq) return
+  await observe().catch(() => {})
+  const written = result?.written || []
+  const skipped = result?.skipped || []
+  if (result?.error || result?.stopped) {
+    if (written.length) sm.lastWrite = { visit, token, count: written.length, total: keys.length }
+    if (sm.userStop || result?.stopped) {
+      if (sm.undoAfterStop && written.length) {
+        sm.undoAfterStop = false
+        await undoBatch()
+        return
+      }
+      sm.undoAfterStop = false
+      setState('ready')
+      showBanner(
+        '已停在当前位置，已完整写入的 ' + written.length + ' 栏可以撤销。',
+        written.length ? undoBannerActions(written.length) : [{ text: '知道了', onClick: hideBanner }],
+      )
+    } else {
+      setState('error')
+      showBanner(
+        humanError(result.error || '写入中断，请核对当前病历。'),
+        written.length ? undoBannerActions(written.length) : [{ text: '知道了', onClick: hideBanner }],
+        true,
+      )
+    }
+    return
+  }
+  sm.lastWrite = { visit, token, count: written.length || keys.length, total: keys.length }
+  sm.writeProgress.count = written.length || keys.length
+  setState('written', { undoAfterStop: false })
+  const skipText = skipped.length ? '，' + skipped.length + ' 栏已有内容已保留' : ''
+  showToast('已写入 ' + (written.length || keys.length) + ' 栏' + skipText + ' · 撤销', '撤销', () => undoBatch(), 10000)
+  try {
+    await call('simStatus', '已写入 ' + (written.length || keys.length) + ' 栏')
+  } catch {
+    /* 仿真页状态同步可选 */
+  }
+}
+// 写入完成后「再次填入」：留在同一患者，不清空草稿、不重置绑定、不切下一位。
+// 需要重填时（例如病历里清空了某栏、或换了新窗口）直接再走一遍同一套写入检查。
+// 若检查后发现没有空栏/还没绑定，退回已写入状态，按钮仍在，不会让人误以为只能点新接诊。
+async function refillChart() {
+  if (sm.state !== 'written') return writeChart()
+  setState('ready')
+  await writeChart()
+  if (sm.state === 'ready') setState('written', { undoAfterStop: false })
+}
+async function undoBatch() {
+  const last = sm.lastWrite
+  if (!last) {
+    showToast('没有可撤销的写入。', '', null, 2500)
+    return
+  }
+  hideToast()
+  hideBanner()
+  sm.writeProgress = { index: 0, total: last.count || 0, count: 0, message: '' }
+  setState('writing', { yielding: false, userStop: false })
+  let result
+  try {
+    // 现有撤销语义：batch({undo:true})，主进程 controls 按批回滚并保护人工修改。
+    result = await call('batch', { visit: last.visit, token: last.token, undo: true, paced: true })
+  } catch (e) {
+    setState('ready')
+    showBanner(humanError(e), [{ text: '知道了', onClick: hideBanner }], true)
+    return
+  }
+  await observe().catch(() => {})
+  if (result?.error) {
+    setState('ready')
+    showBanner(humanError(result.error), [{ text: '知道了', onClick: hideBanner }], true)
+    return
+  }
+  const n = result?.written?.length || 0
+  const stopped = !!result?.stopped
+  const more = !!result?.undo && result?.visit !== false
+  sm.lastWrite = more
+    ? { visit: last.visit, token: last.token, count: result?.total || n || last.count || 0, total: last.total || last.count || n }
+    : null
+  try {
+    await call('simStatus', '已撤销 ' + n + ' 栏')
+  } catch {
+    /* ignore */
+  }
+  setState('ready')
+  if (stopped) showToast('已停止，已撤销 ' + n + ' 栏。', '知道了', hideToast, 4000)
+  else if (more) showToast('已撤销 ' + n + ' 栏，还能再撤上一批。', '再撤一批', () => undoBatch(), 10000)
+  else showToast('已撤销 ' + n + ' 栏，草稿保留，可再写入。', '知道了', hideToast, 4000)
+}
+async function resumeWrite() {
+  sm.yielding = false
+  hideBanner()
+  render()
+  try {
+    await call('resume')
+  } catch (e) {
+    showBanner(humanError(e), [{ text: '撤销', onClick: undoBatch }, { text: '知道了', onClick: hideBanner }], true)
+  }
+}
+function stopWriting() {
+  sm.userStop = true
+  call('stop').catch(() => {})
+  showBanner('正在停下，停在哪个字就保留在哪个字。', [
+    { text: '撤销已写入栏', onClick: () => undoBatch() },
+  ])
+}
+
+// ===== 写入进度（契约 §3.2 progress 事件） =====
+function onProgress(p) {
+  if (!p || typeof p !== 'object') return
+  if (p.stop) {
+    if (sm.state === 'writing') stopWriting()
+    return
+  }
+  if (p.phase === 'yield' || p.phase === 'paused') {
+    sm.yielding = true
+    sm.writeProgress.message = p.message || ''
+    showBanner('已让位给你 · 继续 / 撤销', [
+      { text: '继续', onClick: resumeWrite },
+      {
+        text: '撤销',
+        onClick: () => {
+          sm.undoAfterStop = true
+          stopWriting()
+        },
+      },
+    ])
+    render()
+    return
+  }
+  if (p.phase === 'stopped' || p.phase === 'error') {
+    sm.userStop = true
+    if (p.phase === 'error' && p.message) sm.writeProgress.message = p.message
+    return
+  }
+  if (p.phase === 'done') {
+    if (typeof p.count === 'number') sm.writeProgress.count = p.count
+    renderCaption()
+    return
+  }
+  if (p.needsFocus) {
+    showBanner('请在病历的「' + (info.labels[p.key] || '') + '」栏点一下，继续写入。', [
+      { text: '知道了', onClick: hideBanner },
+    ])
+  }
+  // focus/typing/readback 等常规进度（兼容旧驱动 {key,undo}）。
+  if (typeof p.index === 'number' || typeof p.total === 'number' || typeof p.fieldIndex === 'number' || p.key) {
+    const order = Object.keys(info.labels)
+    if (typeof p.fieldIndex === 'number' && order[p.fieldIndex]) sm.writeKey = order[p.fieldIndex]
+    else if (p.key && order.includes(p.key)) sm.writeKey = p.key
+    const idx =
+      typeof p.fieldIndex === 'number'
+        ? p.fieldIndex
+        : typeof p.index === 'number'
+          ? p.index
+          : Math.max(0, order.indexOf(p.key))
+    sm.writeProgress.index = idx
+    if (typeof p.total === 'number') sm.writeProgress.total = p.total
+    else if (!sm.writeProgress.total) sm.writeProgress.total = order.length
+    if (typeof p.count === 'number') sm.writeProgress.count = p.count
+    else sm.writeProgress.count = idx
+    render()
+  }
+}
+
+// ===== 主按钮与键盘 =====
+async function onMainAction() {
+  switch (sm.state) {
+    case 'idle':
+    case 'error':
+      return startConsultation()
+    case 'written':
+      return refillChart()
+    case 'listening':
+      return endConsultation()
+    case 'ready':
+      return writeChart()
+    case 'writing':
+      return stopWriting()
+    case 'organizing':
+      return undefined
+  }
+}
+function onKeydown(e) {
+  if (e.key === 'Escape') {
+    const modal = $('modal')
+    if (modal?.open) {
+      e.preventDefault()
+      close()
+      return
+    }
+    const drawer = $('moreDrawer')
+    if (drawer && !drawer.hidden) {
+      closeDrawer()
+      return
+    }
+    const sec = $('secondary')
+    if (sec && !sec.hidden) {
+      closeSecondary()
+      return
+    }
+    if (importJob && !importJob.finished) {
+      e.preventDefault()
+      guard(cancelImport)
+      return
+    }
+    if (sm.state === 'writing') {
+      e.preventDefault()
+      stopWriting()
+      return
+    }
+    if (sm.state === 'listening') {
+      e.preventDefault()
+      guard(endConsultation)
+      return
+    }
+    if (sm.state === 'organizing') {
+      if (importJob) {
+        e.preventDefault()
+        guard(cancelImport)
+        return
+      }
+      sm.organizeEpoch++
+      setState(draft ? 'ready' : 'idle')
+      showBanner('已取消整理，已有内容保留。', [{ text: '知道了', onClick: hideBanner }])
+      return
+    }
+    if (sm.state === 'error') {
+      setState('idle')
+      hideBanner()
+    }
+    return
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    if (sm.state === 'ready') {
+      e.preventDefault()
+      guard(writeChart)
+    } else if (sm.state === 'written') {
+      e.preventDefault()
+      guard(refillChart)
+    }
+    return
+  }
+  if (e.code === 'Space' && !e.repeat) {
+    const target = e.target
+    const typing =
+      target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)
+    if (typing) return
+    if ($('modal')?.open) return
+    if ($('moreDrawer') && !$('moreDrawer').hidden) return
+    if ($('secondary') && !$('secondary').hidden) return
+    // 空格只负责“开始问诊/重新开始”，写入与再次填入统一用 Ctrl+Enter 或点击主按钮。
+    if (!['idle', 'error'].includes(sm.state)) return
+    e.preventDefault()
+    guard(onMainAction)
+  }
+}
+
+// ===== 抽屉 / 二级页 / 快捷输入绑定（只绑一次） =====
+let uiBound = false
+function bindUi() {
+  if (uiBound) return
+  uiBound = true
+  document.addEventListener('keydown', onKeydown)
+  bind('more', () => toggleDrawer())
+  bind('moreClose', closeDrawer)
+  bind('moreNotes', () => openSecondary('notes'))
+  bind('moreBooks', () => openSecondary('books'))
+  bind('moreUpload', triggerUpload)
+  const importLink = $('importLink')
+  if (importLink) {
+    importLink.addEventListener('click', guard(triggerUpload))
+    importLink.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return
+      e.preventDefault()
+      guard(triggerUpload)
+    })
+  }
+  bind('targetNoticeRetry', refreshExeLook)
+  bind('targetNoticeSim', () => selectTarget('simulator'))
+  bind('moreDemo', () => replaceIfNeeded('载入示例', loadDemo))
+  bind('moreNew', newEncounter)
+  bind('moreWindow', () => {
+    closeDrawer()
+    return selectTarget('list')
+  })
+  bind('moreSettings', () => openSettings())
+  bind('moreHelp', showHelp)
+  bind('moreUndo', undoBatch)
+  bind('newPatient', newEncounter)
+  bind('voiceSetup', () => openSettings('asr'))
+  bind('secondaryBack', closeSecondary)
+  bind('undo', undoBatch)
+  bind('captionSummary', () => openSecondary('notes'))
+  bind('quickExtract', submitQuickText)
+  bind('quickToggle', toggleQuickInput)
+  const quickToggle = $('quickToggle')
+  if (quickToggle) {
+    quickToggle.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        toggleQuickInput()
+      }
+    })
+  }
+  const scrim = document.querySelector('.drawer-scrim')
+  if (scrim) scrim.addEventListener('click', closeDrawer)
+  const quickInput = $('quickInput')
+  if (quickInput) {
+    quickInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        guard(submitQuickText)
+      }
+    })
+  }
+  if (clinicApi?.progress) clinicApi.progress(onProgress)
+  if (clinicApi?.simChanged) {
+    clinicApi.simChanged(() => {
+      if (!busy && !selecting && sm.state !== 'writing' && state?.source === 'dom') guard(observe)
+    })
+  }
+  // 轮询兜底：仿真页切换患者/栏目变化时回读（契约 §1.1）。
+  setInterval(() => {
+    if (!busy && !selecting && sm.state !== 'writing' && state?.source === 'dom') observe().catch(() => {})
+  }, 2500)
+}
+
+// 旧 info（无 voice 栏目）兼容推断，顺序与主进程 pickVoice 一致。
+function resolveVoiceFallback(info) {
+  const asr = info?.settings?.asr || {}
+  const locals = Array.isArray(asr.localProfiles) ? asr.localProfiles : []
+  const local = locals.find((p) => p.id === asr.activeLocalProfileId) || locals[0]
+  if (local)
+    return { mode: 'local', localProfileId: local.id, name: local.name, label: '本机 · ' + local.name, ready: true }
+  if (['standby', 'ready'].includes(info?.localVoice))
+    return { mode: 'dsh', localProfileId: '', name: 'DSH 本地语音', label: '本机 · SenseVoice', ready: true }
+  const api =
+    (asr.profiles || []).find((p) => p.id === asr.activeProfileId && p.baseUrl && p.model) ||
+    (asr.profiles || []).find((p) => p.baseUrl && p.model)
+  if (api) return { mode: 'api', localProfileId: api.id, name: api.name, label: '语音接口 · ' + api.name, ready: true }
+  return { mode: asr.mode || null, localProfileId: '', name: '', label: '语音还没准备好', ready: false }
+}
+
 guard(async () => {
+  if (!clinicApi) {
+    // 无主进程环境（如静态检查/预览）：只渲染静态壳，不抛错。
+    renderFields()
+    render()
+    bootDoneResolve()
+    return
+  }
   info = await call('info')
   state = info.state
   bound = state
-  $('host').textContent = info.dsh ? 'DSH 仿真' : '本地仿真'
-  engine = info.settings?.asr?.mode || engine
+  sm.voice = info.voice || resolveVoiceFallback(info)
+  engine = sm.voice?.mode || info.settings?.asr?.mode || engine
   group = false
-  $('ai').textContent = '用模型复核'
+  if ($('host')) $('host').textContent = info.dsh ? '本机仿真' : '本地仿真'
   renderFields()
   meter()
   voiceNote()
   renderTurns()
-  await summarize()
-  setInterval(() => {
-    if (!busy && !selecting && state.source === 'dom') guard(observe)
-  }, 480)
+  bindUi()
+  // 启动时不自动打开、也不自动绑定病历窗口；需要时由医生在「更多… → 绑定病历窗口」里手动选择。
+  await observe().catch(() => {})
+  await summarize().catch(() => {})
+  if (state?.source === 'none')
+    showTargetNotice('还没有绑定病历窗口：点「更多… → 绑定病历窗口」选择已打开的门诊病历。')
+  setState('idle')
+  bootDoneResolve()
 })

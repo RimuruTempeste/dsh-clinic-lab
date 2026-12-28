@@ -69,8 +69,8 @@ test('按固定顺序填写空栏、跳过已有原文，视觉回读容错标�
   assert.equal(result.undo, true)
   assert.equal(result.snapshot.fields.chief, '眼红3天')
   assert.deepEqual(f.calls.remote, [
-    { op: 'fill', target, point: f.world.points.chief, text: '眼红，3 天', clear: false, system: true },
-    { op: 'fill', target, point: f.world.points.exam, text: '结膜充血', clear: false, system: true },
+    { op: 'fill', target, point: f.world.points.chief, field: '主诉', text: '眼红，3 天', clear: false, system: true },
+    { op: 'fill', target, point: f.world.points.exam, field: '体格检查', text: '结膜充血', clear: false, system: true },
   ])
   assert.equal(f.world.fields.past, '已有')
   assert.deepEqual(f.calls.notify.map((n) => n.key), ['chief', 'exam'])
@@ -99,8 +99,43 @@ test('一栏回读不一致后停止，已写入的栏仍可单独撤销', async
   assert.equal(f.calls.remote.length, 3)
   assert.deepEqual(
     { ...f.calls.remote[2], point: undefined },
-    { op: 'fill', target, point: undefined, text: '', clear: true, system: true },
+    { op: 'fill', target, point: undefined, field: '主诉', text: '', clear: true, system: true },
   )
+})
+
+test('文字填错栏：别的栏被改动时立即停止，并指名被误改栏与目标栏', async () => {
+  const f = make({
+    onRemote: (args, world) => {
+      // 视觉点偏了：本该填既往史，文字却进了现病史末尾（真实事故的复现）。
+      if (args.field === '既往史') world.fields.present += args.text
+      return { ok: true }
+    },
+  })
+  const result = await f.driver.batch({ fields: { past: '体健。' } })
+  assert.match(result.error, /回读发现「现病史」也被改动/)
+  assert.match(result.error, /已停止/)
+  assert.match(result.error, /「现病史」与「既往史」/)
+  assert.deepEqual(result.written, [])
+  assert.equal(result.undo, false)
+  assert.equal(result.snapshot, null)
+  assert.equal(f.world.fields.past, '')
+  assert.equal(f.world.fields.present, '体健。')
+  assert.equal(f.calls.remote.length, 1)
+  assert.equal(f.calls.remote[0].field, '既往史')
+})
+
+test('误改栏即使目标栏本身回读一致也会被拦下（只改其他栏的情况）', async () => {
+  const f = make({
+    onRemote: (args, world) => {
+      if (args.field === '既往史') world.fields.allergy = '否认药物过敏史。'
+      return { ok: true }
+    },
+  })
+  const result = await f.driver.batch({ fields: { past: '体健。' } })
+  assert.match(result.error, /回读发现「过敏史」也被改动/)
+  assert.match(result.error, /「过敏史」与「既往史」/)
+  assert.deepEqual(result.written, [])
+  assert.equal(f.calls.look, 3) // 初看、写后回读、等待 500ms 再回读一次
 })
 
 test('回读遇到一次慢重绘会重试，仍然不一致才停止且不记录为已写', async () => {

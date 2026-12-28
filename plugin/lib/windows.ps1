@@ -18,6 +18,7 @@ public static class ClinicWindows {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int val, int size);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  static string Clean(string s) { return s.Replace("\t", " ").Replace("\r", " ").Replace("\n", " "); }
   public static string[] List() {
     var result = new List<string>();
     EnumWindows((h, p) => {
@@ -40,7 +41,15 @@ public static class ClinicWindows {
         int w = r.R - r.L, hh = r.B - r.T;
         if (w < 120 || hh < 80) return true;
         uint pid; GetWindowThreadProcessId(h, out pid);
-        result.Add(h.ToInt64() + "\t" + pid + "\t" + w + "\t" + hh + "\t" + title.ToString().Replace("\t", " ").Replace("\r", " ").Replace("\n", " "));
+        // Only resolve the few visible windows directly instead of enumerating every process.
+        string app = "", exe = "";
+        try {
+          var proc = System.Diagnostics.Process.GetProcessById((int)pid);
+          app = proc.ProcessName;
+          try { exe = proc.MainModule.FileName ?? ""; } catch {}
+          proc.Dispose();
+        } catch {}
+        result.Add(h.ToInt64() + "\t" + pid + "\t" + w + "\t" + hh + "\t" + Clean(app) + "\t" + Clean(exe) + "\t" + Clean(title.ToString()));
       } catch {}
       return true;
     }, IntPtr.Zero);
@@ -48,15 +57,9 @@ public static class ClinicWindows {
   }
 }
 "@
-$procs = @{}
-Get-Process | ForEach-Object { $procs[$_.Id] = $_ }
 $rows = @()
 foreach ($line in [ClinicWindows]::List()) {
-  $p = $line.Split("`t", 5)
-  $proc = $procs[[int]$p[1]]
-  $app = if ($proc) { $proc.ProcessName } else { '' }
-  $exe = ''
-  if ($proc) { try { $exe = $proc.Path } catch {} }
-  $rows += [pscustomobject]@{ hwnd = $p[0]; pid = [int]$p[1]; width = [int]$p[2]; height = [int]$p[3]; title = $p[4]; app = $app; exe = $exe }
+  $p = $line.Split("`t", 7)
+  $rows += [pscustomobject]@{ hwnd = $p[0]; pid = [int]$p[1]; width = [int]$p[2]; height = [int]$p[3]; app = $p[4]; exe = $p[5]; title = $p[6] }
 }
 ConvertTo-Json -InputObject $rows -Depth 3 -Compress

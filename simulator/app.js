@@ -150,5 +150,72 @@
     if (key === 'p') preview();
     else save();
   });
+  // —— 写入配合（仿真页配合要求）：写入态高亮与 footer 状态同步，不改变既有编辑流程 ——
+  const writeStatusEl = el('writeStatus');
+  function normalizeStatusText(detail) {
+    if (detail == null) return '';
+    if (typeof detail === 'string') return detail;
+    if (typeof detail === 'object') return String(detail.text ?? detail.status ?? detail.message ?? '');
+    return String(detail);
+  }
+  function setWriteStatus(text) {
+    const value = String(text ?? '').slice(0, 80);
+    if (writeStatusEl.textContent !== value) writeStatusEl.textContent = value;
+  }
+  function flashField(idOrEl) {
+    const target = typeof idOrEl === 'string' ? el(idOrEl) : idOrEl;
+    if (!(target instanceof HTMLTextAreaElement) || !target.isConnected) return false;
+    target.classList.remove('clinic-writing');
+    void target.offsetWidth; // 强制重排，保证连续写入同一栏时动画重新开始
+    target.classList.add('clinic-writing');
+    clearTimeout(target.__clinicWritingTimer);
+    target.__clinicWritingTimer = setTimeout(() => {
+      target.classList.remove('clinic-writing');
+    }, 540);
+    return true;
+  }
+  // 动画结束即移除类；setTimeout 作为动画被取消时的兜底
+  document.addEventListener('animationend', event => {
+    const node = event.target;
+    if (node instanceof HTMLTextAreaElement && event.animationName === 'clinicWritingFade') {
+      node.classList.remove('clinic-writing');
+      clearTimeout(node.__clinicWritingTimer);
+    }
+  });
+  // 供页面脚本经 executeJavaScript 直接派发的事件通道
+  window.addEventListener('clinic-write-status', event => {
+    setWriteStatus(normalizeStatusText(event.detail));
+  });
+  window.addEventListener('clinic-flash-field', event => {
+    flashField(event.detail);
+  });
+  // 兼容主进程转发：preload-sim 可能在 window 上派发的状态事件（事件名对齐 preload 约定）
+  for (const type of ['clinic-sim-status', 'sim-status']) {
+    window.addEventListener(type, event => {
+      setWriteStatus(normalizeStatusText(event.detail));
+    });
+  }
+  // preload-sim 当前暴露的订阅入口：IPC sim-status -> onWriteStatus 回调
+  try {
+    if (window.clinicSim && typeof window.clinicSim.onWriteStatus === 'function') {
+      window.clinicSim.onWriteStatus(text => setWriteStatus(text));
+    }
+  } catch { /* 桥接不可用时仅保留事件通道 */ }
+  // 尽量在既有 clinicSim 桥接对象上补挂页面钩子；桥接对象被冻结时静默退回事件通道
+  const clinicSimHooks = { setWriteStatus, flashField };
+  try {
+    const bridge = window.clinicSim;
+    if (bridge) {
+      try { Object.assign(bridge, clinicSimHooks); } catch { /* 只读桥接对象 */ }
+      for (const [name, fn] of Object.entries(clinicSimHooks)) {
+        try { Object.defineProperty(bridge, name, { value: fn, writable: true, configurable: true }); } catch { /* 忽略 */ }
+      }
+    } else {
+      Object.defineProperty(window, 'clinicSim', {
+        value: clinicSimHooks, writable: true, configurable: true,
+      });
+    }
+  } catch { /* 自定义事件始终可用 */ }
+
   showVisit('DEMO-001');
 })();

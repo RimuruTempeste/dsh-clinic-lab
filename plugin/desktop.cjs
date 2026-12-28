@@ -19,6 +19,7 @@ const { pathToFileURL } = require('node:url')
 const { home, runtime } = require('../runtime/paths.cjs')
 const { labels } = require('./lib/controls.cjs')
 const { createPicker } = require('./lib/picker.cjs')
+const { createTargetManager } = require('./lib/target-window.cjs')
 const { createThumbnails } = require('./lib/thumbnails.cjs')
 const { listWindows, createWindowCapture } = require('./lib/windows.cjs')
 const vision = require('./lib/vision.cjs')
@@ -38,7 +39,7 @@ const embedded = process.argv.includes('--clinic-dsh')
 app.setName('门诊听记')
 fs.mkdirSync(home, { recursive: true })
 app.setPath('userData', path.join(home, 'desktop'))
-app.commandLine.appendSwitch('force-renderer-accessibility')
+// 不再强制开启无障碍树：界面只靠受控 DOM 与截图识别，关闭后每个渲染进程可省约 5～10 MB 内存。
 const panelFile = path.join(__dirname, 'panel/index.html')
 const patientFile = path.join(__dirname, '../simulator/index.html')
 const demo = fs.readFileSync(path.join(__dirname, '../examples/demo.txt'), 'utf8').trim()
@@ -47,11 +48,93 @@ let panel,
   targets,
   localService,
   worker,
+  workerTimer,
+  workerBusy = 0,
   cluster,
   saveBounds,
   connected = {},
   seq = 0
 const pending = new Map()
+const workerPending = new Map()
+// 本地转写进程闲置一段时间后退出，释放模型常驻内存；下次转写按需重新加载。
+const WORKER_IDLE_MS = Number(process.env.CLINICLAB_ASR_IDLE_MS) || 120000
+// 键鼠活动只记录时间，不记录内容；供自动写入礼让医生的手。
+let lastHumanInput = 0
+let syntheticInputUntil = 0
+const inputWatchers = new Set()
+function markHumanInput() {
+  // 自动写入用 sendInputEvent 点击目标栏时，会短暂忽略该窗口上报的活动，
+  // 避免写入把自己的点击误判成医生在操作。
+  if (Date.now() < syntheticInputUntil) return
+  lastHumanInput = Date.now()
+  for (const fn of inputWatchers) {
+    try {
+      fn()
+    } catch {
+      /* 单个监听异常不影响输入 */
+    }
+  }
+}
+const activity = {
+  lastAt: () => lastHumanInput,
+  recent: (ms = 1000) => Date.now() - lastHumanInput < ms,
+  isSynthetic: () => Date.now() < syntheticInputUntil,
+  markSynthetic(ms = 250) {
+    syntheticInputUntil = Math.max(syntheticInputUntil, Date.now() + Math.max(0, Number(ms) || 0))
+  },
+  onInput(fn) {
+    inputWatchers.add(fn)
+    return () => inputWatchers.delete(fn)
+  },
+}
+const voiceMemoryFile = path.join(home, 'voice-profile.json')
+function readVoiceMemory() {
+  try {
+    const value = JSON.parse(fs.readFileSync(voiceMemoryFile, 'utf8'))
+    return value && typeof value === 'object' ? value : {}
+  } catch {
+    return {}
+  }
+}
+function rememberLocalProfile(profile) {
+  if (!profile?.id) return
+  try {
+    const file = voiceMemoryFile + '.tmp'
+    fs.writeFileSync(file, JSON.stringify({ localProfileId: profile.id, savedAt: Date.now() }), {
+      encoding: 'utf8',
+      mode: 0o600,
+    })
+    fs.renameSync(file, voiceMemoryFile)
+  } catch {
+    /* 记忆最近本地档案失败不阻断听写 */
+  }
+}
+const speechModelsReady = () =>
+  require('../runtime/models.json').every((a) => fs.existsSync(path.join(runtime, 'models', a.name)))
+function localProfileReady(profile) {
+  if (!profile || typeof profile !== 'object') return false
+  if (profile.modelType === 'qwen3-asr') {
+    return !!(profile.modelDir && profile.pythonPath && fs.existsSync(profile.modelDir) && fs.existsSync(profile.pythonPath))
+  }
+  if (!profile.modelDir) return speechModelsReady()
+  const dir = path.isAbsolute(profile.modelDir) ? profile.modelDir : path.join(runtime, 'models', profile.modelDir)
+  const main = profile.modelType === 'whisper' || profile.modelType === 'transducer'
+    ? profile.encoderFile || 'encoder.onnx'
+    : profile.modelFile || 'model.onnx'
+  const file = path.isAbsolute(main) ? main : path.join(dir, main)
+  return fs.existsSync(file)
+}
+function shortVoiceName(profile) {
+  return (
+    {
+      sensevoice: 'SenseVoice',
+      paraformer: 'Paraformer',
+      whisper: 'Whisper',
+      transducer: 'Zipformer',
+      'qwen3-asr': 'Qwen3-ASR',
+    }[profile?.modelType] || profile?.name || '本机听写'
+  )
+}
 const send = (q) => {
   if (embedded) process.stdout.write('CLINICLAB:' + JSON.stringify(q) + '\n')
 }
@@ -71,13 +154,20 @@ function release() {
   localService?.stop()
   localService = null
 }
-async function remote(params) {
-  if (embedded) return host('cua', { params })
+async function remote(params, signal) {
+  // Always run computer use from this freshly started Electron main process.
+  // In the embedded /clinic window the DSH host that spawned us keeps plugin
+  // modules loaded from the moment DSH started, so routing 'cua' back through
+  // host('cua') would keep executing an outdated copy of cua-screen.cjs after
+  // the app is updated. The consent dialog below is the same one DSH's own
+  // isolated service showed through the host.
   const askAccess = async (message, labels) => {
     const yes = labels.find((l) => ['本会话允许', 'Allow for this session'].includes(l))
     return yes && await approve(message) ? yes : null
   }
-  return runScreen(params, AbortSignal.timeout(90000), () => localService ??= isolated.isolated(askAccess))
+  const signals = [AbortSignal.timeout(90000)]
+  if (signal) signals.push(signal)
+  return runScreen(params, AbortSignal.any(signals), () => localService ??= isolated.isolated(askAccess))
 }
 function show() {
   for (const win of [client, panel])
@@ -101,6 +191,32 @@ function ask(send, q) {
     pending.set(id, { resolve, reject, timer })
     send({ ...q, id })
   })
+}
+function askWorker(q) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq,
+      timer = setTimeout(() => settleWorker({ id, error: '操作超时，已停止，请核对工作站。' }), 95000)
+    workerPending.set(id, { resolve, reject, timer })
+    worker.postMessage({ ...q, id })
+  })
+}
+function settleWorker({ id, error, value }) {
+  const task = workerPending.get(id)
+  if (!task) return
+  workerPending.delete(id)
+  clearTimeout(task.timer)
+  if (error) task.reject(Error(error))
+  else task.resolve(value)
+}
+function scheduleWorkerIdle() {
+  clearTimeout(workerTimer)
+  workerTimer = setTimeout(() => {
+    if (worker && !workerBusy) {
+      worker.kill()
+      worker = null
+    }
+  }, WORKER_IDLE_MS)
+  workerTimer.unref?.()
 }
 function connectHost() {
   if (!embedded) return
@@ -154,41 +270,54 @@ function wavBuffer(samples) {
 function wav(samples) {
   return wavBuffer(samples).toString('base64')
 }
-async function recognize({ samples, group }) {
+async function recognize({ samples, group, engine: preferredEngine, localProfileId }) {
   if (!(samples instanceof Float32Array) || samples.length > 16000 * 40 || samples.length < 1600)
     throw Error('无效音频分段。')
   const config = preferences.load().asr,
-    engine = config.mode
-  if (!worker) {
+    engine = preferredEngine || config.mode
+  if (!worker && engine === 'local') {
     worker = utilityProcess.fork(path.join(__dirname, 'lib/asr.cjs'), [], { serviceName: '门诊听记本地转写' })
-    worker.on('message', settle)
+    worker.on('message', settleWorker)
     worker.on('exit', () => {
+      clearTimeout(workerTimer)
       worker = null
-      for (const id of pending.keys()) settle({ id, error: '语音进程已退出，请检查本地模型。' })
+      for (const id of [...workerPending.keys()]) settleWorker({ id, error: '语音进程已退出，请检查本地模型。' })
     })
   }
   const boundCluster = cluster
   let local = { text: '', vector: [] }
   let text
+  let usedLocal = null
   if (engine === 'local') {
-    const profile = preferences.resolveLocal()
+    const profile =
+      (localProfileId && config.localProfiles?.find((item) => item.id === localProfileId && localProfileReady(item))) ||
+      preferences.resolveLocal()
+    usedLocal = profile
     if (profile.modelType === 'qwen3-asr')
       text = await qwenProvider.transcribeWav(wavBuffer(samples), profile)
     else {
-      local = await ask((q) => worker.postMessage(q), {
-        samples,
-        onlySpeaker: false,
-        group,
-        local: profile,
-      })
+      workerBusy++
+      try {
+        local = await askWorker({
+          samples,
+          onlySpeaker: false,
+          group,
+          local: profile,
+        })
+      } finally {
+        workerBusy--
+        scheduleWorkerIdle()
+      }
       text = local.text
     }
   } else if (engine === 'dsh') text = await host('asr', { audio: wav(samples) })
   else if (engine === 'api') {
-    const profile = preferences.resolveApi('asr')
+    const profile =
+      config.profiles?.find((item) => item.id === localProfileId) || preferences.resolveApi('asr')
     text = await providers.transcribe({ ...profile, audio: wavBuffer(samples) })
     if (!text) throw Error('ASR 供应商没有返回文字，请检查模型、语言和音频格式。')
   } else throw Error('未配置 ASR 转写引擎。')
+  if (usedLocal) rememberLocalProfile(usedLocal)
   const speaker = group && local.vector?.length && boundCluster ? boundCluster.assign(local.vector) : '未区分'
   return { text, speaker }
 }
@@ -220,6 +349,7 @@ function safeWindow(win) {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   win.webContents.on('before-input-event', (_e, input) => {
+    if (input.type === 'keyDown' || input.type === 'rawKeyDown') markHumanInput()
     if (input.key === 'Escape' && input.type === 'keyDown') {
       targets?.stop()
       if (!panel.isDestroyed()) panel.webContents.send('progress', { stop: true })
@@ -250,7 +380,6 @@ app
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      backgroundThrottling: false,
       partition: 'clinic-session',
     }
     panel = new BrowserWindow({
@@ -283,7 +412,8 @@ app
       const win = new BrowserWindow({
         x: x + gap, y: y + gap, width: cw, height: h - 2 * gap,
         minWidth: 610, minHeight: 470, show: false,
-        backgroundColor: '#d7dfe8', webPreferences: opts,
+        backgroundColor: '#d7dfe8',
+        webPreferences: { ...opts, preload: path.join(__dirname, 'preload-sim.cjs') },
       })
       client = win
       const web = win.webContents
@@ -291,6 +421,7 @@ app
       win.on('closed', () => {
         if (client === win) client = null
         targets.closed(web)
+        if (panel && !panel.isDestroyed()) panel.webContents.send('sim-changed')
       })
       try {
         await win.loadURL(pathToFileURL(patientFile).href)
@@ -305,13 +436,77 @@ app
         throw err
       }
     }
+    const childProcess = require('node:child_process')
+    const targetManager = createTargetManager({
+      spawn: (file, args, options) => childProcess.spawn(file, args, options),
+      ownPids: [process.pid],
+      appRoot: path.resolve(__dirname, '..'),
+      env: process.env,
+      onLog: (entry) => console.log('[clinic-target]', JSON.stringify(entry)),
+    })
+    function targetInfo() {
+      const resolved = targetManager.resolve(preferences.load())
+      const dsh = !!connected.event
+      const cua = dsh && !!connected.cua
+      return {
+        exePath: resolved.path,
+        source: resolved.source,
+        exists: resolved.exists,
+        // 仅从 DSH 的 /clinic 打开、电脑操作可用且程序存在时才自动启用外部目标。
+        auto: !!(embedded && cua && resolved.exists),
+        reason: cua ? '' : '要用电脑操作填写门诊病历，请从 DSH 打开门诊听记',
+      }
+    }
+    function targetErrorText(error) {
+      const raw = String(error?.message || error || '').replace(/^Error:\s*/, '')
+      if (/解锁|sessionLocked|locked/i.test(raw)) return '请先解锁 Windows 桌面，再试一次。'
+      if (/FOREGROUND_REQUIRED|在前台|最前面|置前/i.test(raw)) return '门诊病历窗口不在最前面，请点一下它再试。'
+      if (/DSH|电脑操作|标准模式|cua_run_code|独立服务|授权|权限/i.test(raw))
+        return '要用电脑操作填写门诊病历，请从 DSH 打开门诊听记'
+      if (/目标窗口|应用已关闭|不可见/.test(raw)) return '门诊病历窗口还没准备好，请再试一次。'
+      return raw.slice(0, 160)
+    }
+    async function autoClinicTarget() {
+      if (!embedded || !connected.event || !connected.cua)
+        return { ok: false, code: 'not-dsh', message: '要用电脑操作填写门诊病历，请从 DSH 打开门诊听记' }
+      const current = targetInfo()
+      if (!current.exists) return { ok: false, code: 'missing', message: '还没有找到门诊病历程序。' }
+      const located = await targetManager.locate({
+        settings: preferences.load(),
+        autoStart: true,
+        prepare: true,
+      })
+      if (!located.ok) return located
+      const win = located.window
+      const probeTarget = {
+        exe: win.exe || located.exePath,
+        appName: win.app || '门诊病历',
+        hwnd: String(win.hwnd),
+        title: win.title,
+      }
+      try {
+        await remote({ op: 'probe', target: probeTarget }, AbortSignal.timeout(12000))
+      } catch (error) {
+        return { ok: false, code: 'probe', message: targetErrorText(error) }
+      }
+      return {
+        ok: true,
+        window: win,
+        exePath: located.exePath,
+        waitedMs: located.waitedMs || 0,
+        prepared: located.prepared || null,
+      }
+    }
     targets = createPicker({
       openSimulator, remote, release,
+      autoTarget: autoClinicTarget,
       listWindows: () => listWindows(),
       capture: (windows) => thumbnails.capture(windows),
       look: (target) => lookAtWindow(target),
       ownPids: [process.pid],
+      activity,
       notify: (info) => { if (!panel.isDestroyed()) panel.webContents.send('progress', info) },
+      foreground: (target) => targetManager.foreground({ hwnd: target?.hwnd }),
     })
     resetCluster()
     const speechInstalled = () =>
@@ -366,6 +561,50 @@ app
           reason: needsKey ? '请在语言模型设置中填写 DeepSeek API Key。' : '',
         }
       }
+    // 自动选听写通道：最近成功用过的本地档案 → 本机就绪模型 → 已配置的厂商接口。
+    // 结果只用于界面现状描述，不弹窗、不要求确认。
+    function pickVoice() {
+      const config = preferences.load().asr || {}
+      const locals = Array.isArray(config.localProfiles) ? config.localProfiles : []
+      const lastId = readVoiceMemory().localProfileId
+      const last = locals.find((item) => item.id === lastId && localProfileReady(item))
+      const local = last || locals.find((item) => localProfileReady(item))
+      if (local)
+        return {
+          mode: 'local',
+          localProfileId: local.id,
+          name: local.name,
+          label: '本机 · ' + shortVoiceName(local),
+          ready: true,
+        }
+      if (['standby', 'ready'].includes(connected.speech))
+        return {
+          mode: 'dsh',
+          localProfileId: '',
+          name: 'DSH 本地 SenseVoice',
+          label: '本机 · SenseVoice',
+          ready: true,
+        }
+      const api =
+        (config.profiles || []).find((item) => item.id === config.activeProfileId && item.baseUrl && item.model) ||
+        (config.profiles || []).find((item) => item.baseUrl && item.model)
+      if (api)
+        return {
+          mode: 'api',
+          localProfileId: api.id,
+          name: api.name,
+          label: '语音接口 · ' + api.name,
+          ready: true,
+        }
+      return {
+        mode: config.mode || null,
+        localProfileId: '',
+        name: '',
+        label: '语音还没准备好',
+        ready: false,
+        reason: '语音还没准备好',
+      }
+    }
     async function lookAtWindow(target) {
       const llm = llmTarget()
       if (!llm.ready) throw Error(llm.reason || '请先配置语言模型。可改开内置模拟病历。')
@@ -380,6 +619,7 @@ app
         const profile = preferences.resolveApi('llm')
         raw = await providers.chat({
           ...profile,
+          purpose: 'vision',
           temperature: 0.1,
           maxTokens: 1600,
           messages: [{
@@ -404,15 +644,18 @@ app
           model: llm.ready ? llm : null,
           llm,
           settings: settingsInfo(),
+          target: targetInfo(),
           cua: embedded ? !!connected.cua : !!isolated.launcher(),
           localVoice: connected.speech,
           speakers:
             !!cluster && fs.existsSync(path.join(runtime, 'models', require('../runtime/speaker.json').name)),
           speechInstalled: speechInstalled(),
           pdf: refs.pdfAvailable(),
+          voice: pickVoice(),
           state: await targets.inspect(),
         }
       },
+      autoVoice: () => pickVoice(),
       settings: () => settingsInfo(),
       async chooseModelDir() {
         const result = await dialog.showOpenDialog(panel, {
@@ -431,7 +674,7 @@ app
       },
       saveSettings(value) {
         preferences.save(value)
-        return { settings: settingsInfo(), llm: llmTarget() }
+        return { settings: settingsInfo(), llm: llmTarget(), target: targetInfo() }
       },
       async testLlm(draft) {
         if (draft?.mode === 'dsh') {
@@ -441,6 +684,7 @@ app
         const profile = preferences.resolveApi('llm', draft?.activeProfileId, draft)
         const reply = await providers.chat({
           ...profile,
+          purpose: 'test',
           messages: [{ role: 'user', content: '只回复 OK' }],
           maxTokens: 8,
         })
@@ -469,6 +713,7 @@ app
       },
       inspect: () => targets.inspect(),
       target: (q) => targets.select(q),
+      roles: (q) => require('./lib/speaker.cjs').assignRoles(Array.isArray(q?.turns) ? q.turns : []),
       cancelSelection: () => targets.cancelSelection(),
       preview: (q) => targets.preview(q),
       async batch(q) {
@@ -482,6 +727,13 @@ app
         }
       },
       stop: () => targets.stop(),
+      resume: () => {
+        targets.resume?.()
+      },
+      simStatus(text) {
+        if (client && !client.isDestroyed()) client.webContents.send('sim-status', String(text ?? '').slice(0, 80))
+        return true
+      },
       clear() {
         targets.clear()
         resetCluster()
@@ -513,6 +765,7 @@ app
         const profile = preferences.resolveApi('llm')
         const output = await providers.chat({
           ...profile,
+          purpose: correcting ? 'proofread' : 'extract',
           structured: true,
           messages: [
             { role: 'user', content: correcting ? proofread.prompt(text) : speech.buildPrompt(text, fields) },
@@ -546,6 +799,17 @@ app
         return { error: err.message || '操作失败' }
       }
     })
+    ipcMain.on('clinic-sim-changed', (e) => {
+      if (client && !client.isDestroyed() && e.sender === client.webContents && panel && !panel.isDestroyed())
+        panel.webContents.send('sim-changed')
+    })
+    ipcMain.on('clinic-user-activity', (e) => {
+      if (
+        (panel && !panel.isDestroyed() && e.sender === panel.webContents) ||
+        (client && !client.isDestroyed() && e.sender === client.webContents)
+      )
+        markHumanInput()
+    })
     await panel.loadURL(pathToFileURL(panelFile).href)
     show()
     send({ action: 'ready' })
@@ -556,6 +820,7 @@ app
   })
 app.on('before-quit', () => {
   targets?.stop()
+  clearTimeout(workerTimer)
   worker?.kill()
   qwenProvider.stopAll()
 })

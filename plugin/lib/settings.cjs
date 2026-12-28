@@ -34,6 +34,7 @@ function builtinLocalProfile() {
 function defaults() {
   return {
     version: 2,
+    targetExePath: '',
     asr: {
       mode: 'local',
       localProfiles: [builtinLocalProfile()],
@@ -153,6 +154,7 @@ function create({ home, safeStorage }) {
   function load() {
     const raw = readJson(file, {}),
       base = defaults()
+    base.targetExePath = text(raw.targetExePath, 1024)
     const asr = raw.asr && typeof raw.asr === 'object' ? raw.asr : {},
       llm = raw.llm && typeof raw.llm === 'object' ? raw.llm : {}
     base.asr.mode = asrModes.has(asr.mode) ? asr.mode : base.asr.mode
@@ -219,6 +221,8 @@ function create({ home, safeStorage }) {
     const next = clone(state),
       secrets = readSecrets(),
       pendingKeys = []
+    if (Object.prototype.hasOwnProperty.call(input || {}, 'targetExePath'))
+      next.targetExePath = text(input.targetExePath, 1024)
     for (const kind of ['asr', 'llm']) {
       const incoming = input?.[kind]
       if (!incoming || typeof incoming !== 'object') continue
