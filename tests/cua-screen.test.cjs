@@ -8,10 +8,10 @@ const target = { exe: EXE, appName: 'clinic', hwnd: '111', title: '门诊病历'
 const probe = { op: 'probe', target }
 const fill = { op: 'fill', target, point: [500, 250], text: '眼红 3 天' }
 
-function fakeCua({ systemInput = true, apps, windows, clickResult = { dispatched: true } } = {}) {
+function fakeCua({ systemInput = true, apps, windows, tree = 'Window "门诊病历"', clickResult = { dispatched: true } } = {}) {
   const calls = { click: [], pressKey: [], typeText: [], getApp: [], getWindow: [], observe: [] }
   const win = {
-    getAccessibilityTree: async (options) => { calls.observe.push(options); return 'Window "门诊病历"' },
+    getAccessibilityTree: async (options) => { calls.observe.push(options); return tree },
     click: async (point, options) => { calls.click.push([point, options]); return clickResult },
     pressKey: async (key, modifiers, options) => { calls.pressKey.push([key, modifiers, options]); return { dispatched: true } },
     typeText: async (text) => { calls.typeText.push(text); return { dispatched: true } },
@@ -43,13 +43,48 @@ test('视觉定位后的填写：相对坐标点击，清空后输入', async ()
   const result = await operate(f.cua, { ...fill, clear: true, system: true })
   assert.deepEqual(result, { ok: true })
   assert.deepEqual(f.calls.getWindow, ['111'])
-  assert.deepEqual(f.calls.observe, [{ maxElements: 24, maxDepth: 2 }])
+  assert.deepEqual(f.calls.observe, [{ details: true, maxElements: 400, maxDepth: 12 }])
   assert.deepEqual(f.calls.click, [[[500, 250], { relative: true, useSystemInput: true }]])
   assert.deepEqual(f.calls.pressKey, [
     ['a', ['ctrl'], { useSystemInput: true }],
     ['backspace', [], { useSystemInput: true }],
   ])
   assert.deepEqual(f.calls.typeText, ['眼红 3 天'])
+})
+
+const CLINIC_TREE = [
+  'Window "门诊病历" automationId="4196126" bounds=[518,150,784,982]',
+  '  - [42/1] Document valueWritable=unknown selectionWritable=true "主诉" = "" automationId="111" selection=[0,0] patterns=["Text"] bounds=[685,366,574,23]',
+  '  - [42/2] Document valueWritable=unknown selectionWritable=true "现病史" = "" automationId="112" selection=[0,0] patterns=["Text"] bounds=[685,399,574,69]',
+  '  - [42/3] Document valueWritable=unknown selectionWritable=true "既往史" = "" automationId="113" selection=[0,0] patterns=["Text"] bounds=[685,477,574,23]',
+].join('\n')
+const CLINIC_WINDOWS = [{ windowId: '111', title: '门诊病历', isOnScreen: true, bounds: { x: 518, y: 150, width: 770, height: 975 } }]
+
+test('视觉点落进目标栏内时按原点点击，不改变模型的定位', async () => {
+  const f = fakeCua({ windows: CLINIC_WINDOWS, tree: CLINIC_TREE })
+  await operate(f.cua, { ...fill, field: '现病史', point: [472, 275], text: '眼痛' })
+  // window y 150 + 275/1000*975 = 418 -> inside 现病史 [399,468)
+  assert.deepEqual(f.calls.click, [[[472, 275], { relative: true }]])
+  assert.deepEqual(f.calls.typeText, ['眼痛'])
+})
+
+test('视觉点偏到上一栏底部时，改为点击目标栏中心，绝不点错栏', async () => {
+  const f = fakeCua({ windows: CLINIC_WINDOWS, tree: CLINIC_TREE })
+  await operate(f.cua, { ...fill, field: '既往史', point: [472, 325], text: '体健。' })
+  // 472/1000*770+518 = 881, 325/1000*975+150 = 467 -> 10px above 既往史 top 477.
+  // Centre of 既往史 = (685+287, 477+11.5) = (972, 488.5) -> relative [590, 347].
+  assert.deepEqual(f.calls.click, [[[590, 347], { relative: true }]])
+  assert.deepEqual(f.calls.typeText, ['体健。'])
+})
+
+test('树里没有 bounds（或没带字段名）时退回视觉原点，保持旧行为', async () => {
+  const noBounds = fakeCua({ windows: CLINIC_WINDOWS })
+  await operate(noBounds.cua, { ...fill, field: '既往史', point: [472, 325] })
+  assert.deepEqual(noBounds.calls.click, [[[472, 325], { relative: true }]])
+
+  const noField = fakeCua({ windows: CLINIC_WINDOWS, tree: CLINIC_TREE })
+  await operate(noField.cua, fill)
+  assert.deepEqual(noField.calls.click, [[[500, 250], { relative: true }]])
 })
 
 test('相对坐标点击前先观察目标窗口，观察失败时不碰键鼠', async () => {

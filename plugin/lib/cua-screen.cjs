@@ -61,9 +61,38 @@ async function operate(cua, params) {
   }
   const win = await app.getWindow(String(target.hwnd))
   // DSH only admits relative coordinates after a fresh observation of this
-  // window. Read a small snapshot for its id; the tree is not sent anywhere.
-  await win.getAccessibilityTree({ maxElements: 24, maxDepth: 2 })
-  await send(() => win.click(point, { relative: true, ...input }))
+  // window. Read a detailed snapshot: the native bounds of each field also let
+  // us check the model's point before any key is sent. The screenshot point is
+  // measured against the whole window, so a point that is a little off (for
+  // example a few pixels inside the bottom of the field above) must fall back
+  // to the centre of the requested field instead of filling the wrong one.
+  const tree = await win.getAccessibilityTree({ details: true, maxElements: 400, maxDepth: 12 })
+  const FIELD_IDS = { 主诉: '111', 现病史: '112', 既往史: '113', 过敏史: '114', 体格检查: '115', 辅助检查结果: '116' }
+  let clickPoint = point
+  const fieldLabel = typeof params.field === 'string' ? params.field : ''
+  const fieldId = Object.prototype.hasOwnProperty.call(FIELD_IDS, fieldLabel) ? FIELD_IDS[fieldLabel] : ''
+  const frame = found.bounds
+  const validFrame = frame && ['x', 'y', 'width', 'height'].every((k) => typeof frame[k] === 'number' && Number.isFinite(frame[k])) &&
+    frame.width > 0 && frame.height > 0
+  if (fieldId && validFrame) {
+    const line = String(tree || '').split(/\r?\n/).find((l) =>
+      l.includes('automationId="' + fieldId + '"') && l.includes('bounds=[') && l.includes('"' + fieldLabel + '" ='))
+    const m = line && line.match(/bounds=\[(-?\d+),(-?\d+),(\d+),(\d+)\]/)
+    if (m) {
+      const bx = Number(m[1]), by = Number(m[2]), bw = Number(m[3]), bh = Number(m[4])
+      const sx = frame.x + (point[0] / 1000) * frame.width
+      const sy = frame.y + (point[1] / 1000) * frame.height
+      const inside = sx >= bx && sx < bx + bw && sy >= by && sy < by + bh
+      if (!inside && bw > 0 && bh > 0) {
+        const clamp = (n) => Math.max(0, Math.min(999, Math.round(n)))
+        clickPoint = [
+          clamp(((bx + bw / 2 - frame.x) / frame.width) * 1000),
+          clamp(((by + bh / 2 - frame.y) / frame.height) * 1000),
+        ]
+      }
+    }
+  }
+  await send(() => win.click(clickPoint, { relative: true, ...input }))
   await sleep(220)
   if (params.clear) {
     await send(() => win.pressKey('a', ['ctrl'], input))
