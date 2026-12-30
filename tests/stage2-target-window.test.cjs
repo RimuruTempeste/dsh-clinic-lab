@@ -6,25 +6,28 @@ const path = require('node:path')
 const T = require('../plugin/lib/target-window.cjs')
 
 test('路径解析优先级：环境变量 → 设置 → 应用根目录上一级门诊病历.exe，缺失不报错', () => {
-  const appRoot = 'E:\\全栈\\眼科病例2.0\\dsh-clinic-lab'
+  const root = path.parse(process.cwd()).root
+  const appRoot = path.join(root, 'clinic-fixture', 'eye-clinic', 'dsh-clinic-lab')
+  const targetFromEnv = path.join(root, 'clinic-fixture', 'env', T.EXE_NAME)
+  const targetFromSettings = path.join(root, 'clinic-fixture', 'settings', T.EXE_NAME)
   const checked = []
   const existsSync = (file) => {
     checked.push(file)
-    return file === 'E:\\env\\门诊病历.exe'
+    return file === targetFromEnv
   }
   const fromEnv = T.resolveTargetPath({
-    env: { CLINIC_TARGET_EXE: ' "E:\\env\\门诊病历.exe" ' },
-    settings: { targetExePath: 'E:\\settings\\门诊病历.exe' },
+    env: { CLINIC_TARGET_EXE: ` "${targetFromEnv}" ` },
+    settings: { targetExePath: targetFromSettings },
     appRoot,
     existsSync,
   })
   assert.equal(fromEnv.source, 'env')
-  assert.equal(fromEnv.path, path.resolve('E:\\env\\门诊病历.exe'))
+  assert.equal(fromEnv.path, targetFromEnv)
   assert.equal(fromEnv.exists, true)
 
   const fromSettings = T.resolveTargetPath({
     env: {},
-    settings: { targetExePath: 'E:\\settings\\门诊病历.exe' },
+    settings: { targetExePath: targetFromSettings },
     appRoot,
     existsSync,
   })
@@ -88,6 +91,8 @@ test('多实例选择：优先精确标题且 hwnd 最新；只有只读则拒�
 })
 
 test('自动化目标：未运行启动并每 300ms 轮询，已运行直接绑定，最小化恢复，失败返回人话', async () => {
+  const appRoot = path.resolve('clinic-fixture', 'eye-clinic', 'dsh-clinic-lab')
+  const targetPath = path.resolve(appRoot, '..', T.EXE_NAME)
   const readyRow = {
     hwnd: '2689748', pid: 18592, title: '门诊病历 - Windows 客户端',
     app: '门诊病历', exe: 'E:\\全栈\\眼科病例2.0\\门诊病历.exe', width: 784, height: 982,
@@ -99,7 +104,7 @@ test('自动化目标：未运行启动并每 300ms 轮询，已运行直接绑�
   let pollCount = 0
   const manager = T.createTargetManager({
     existsSync: () => true,
-    appRoot: 'E:\\全栈\\眼科病例2.0\\dsh-clinic-lab',
+    appRoot,
     listWindows: async () => {
       pollCount++
       return pollCount >= 3 ? [readyRow] : []
@@ -116,11 +121,11 @@ test('自动化目标：未运行启动并每 300ms 轮询，已运行直接绑�
   const started = await manager.locate()
   assert.equal(started.ok, true)
   assert.equal(started.window.hwnd, '2689748')
-  assert.equal(spawnedArgs.file, path.resolve('E:\\全栈\\眼科病例2.0\\dsh-clinic-lab', '..', '门诊病历.exe'))
+  assert.equal(spawnedArgs.file, targetPath)
   assert.deepEqual(spawnedArgs.args, [])
   assert.equal(spawnedArgs.options.detached, true)
   assert.equal(spawnedArgs.options.stdio, 'ignore')
-  assert.equal(spawnedArgs.options.cwd, 'E:\\全栈\\眼科病例2.0')
+  assert.equal(spawnedArgs.options.cwd, path.dirname(targetPath))
   assert.deepEqual(sleeps, [300, 300])
   assert.equal(started.waitedMs, 600)
   assert.deepEqual(prepared, ['2689748'])
