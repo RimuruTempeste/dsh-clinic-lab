@@ -96,8 +96,8 @@ npm start
 推送 `v*` 标签会触发 `.github/workflows/release-desktop.yml`：分别构建 Windows x64 与包含 Apple 芯片/Intel 两套 Electron 的 macOS 包，运行测试，生成 `ClinicLab-Windows-x64.zip`、`ClinicLab-macOS.zip` 和 `SHA256SUMS.txt`。只有两个平台都构建成功，发布任务才会创建或更新对应的正式 GitHub Release。两个 `/releases/latest/download/` 地址会在新正式 Release 发布后同时指向新包。
 
 ```sh
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
 只有正式 Release 会更新 `latest` 地址；普通分支推送、Draft 和 Pre-release 不会。macOS 包未单独签名或公证，首次打开时系统可能要求用户核对来源与 SHA-256。

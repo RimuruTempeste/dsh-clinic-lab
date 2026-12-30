@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-clinic-lab",
-  "version": "0.2.5",
+  "version": "0.3.0",
   "description": "门诊听记 · 眼科仿真。独立听记浮窗，可选内置模拟表，或直接选择窗口、用视觉模型识别并经 DSH Computer Use 填写测试病历。",
   "private": true,
   "icon": "./icon.svg",
