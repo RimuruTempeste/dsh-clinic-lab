@@ -11,7 +11,7 @@
 | macOS 13 及以上，Apple 芯片或 Intel | [ClinicLab-macOS.zip（本仓库最新正式版）](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest/download/ClinicLab-macOS.zip) | `打开门诊听记.command` | `准备语音模型.command` |
 | Windows 11 x64 | [ClinicLab-Windows-x64.zip（本仓库最新正式版）](https://github.com/RimuruTempeste/dsh-clinic-lab/releases/latest/download/ClinicLab-Windows-x64.zip) | `Start-Windows.cmd` | `Prepare-Voice.cmd` |
 
-当前仓库为私有仓库。成员需要登录有访问权限的 GitHub 账号后才能下载；外部公众账号会看到 404，这是权限设置而不是链接失效。
+仓库与正式 Release 均为公开发布，下载无需登录。若浏览器仍显示旧页面，请使用上方 `releases/latest/download/` 地址或到 [Releases](https://github.com/RimuruTempeste/dsh-clinic-lab/releases) 核对版本与校验值。
 
 把 ZIP **完整解压到可写目录**，保留整个 `ClinicLab` 文件夹。试用包自带运行环境，无需另装 Node.js。直接启动就能载入文字示例。首次准备本地语音时请先关闭程序，运行对应脚本，联网下载并校验约 268 MB 模型，再重新打开。
 
@@ -21,9 +21,16 @@
 
 ## 安装到 DeepSeek Harness
 
-1. 下载并解压上方对应系统的完整包。如果已安装同一版本，可直接使用原来的文件夹。
-2. 在 DSH 桌面版打开 **插件 → 添加插件**，输入解压后含 `package.json` 的 **ClinicLab 文件夹绝对路径**，安装并启用。请保持该目录位置不变。
-3. 启用后，DSH 左侧栏底部会出现 **门诊听记** 按钮，点击即可启动；再次点击会唤起已有窗口。也可以在标准会话输入 `/clinic` 并回车。当前已在 DSH 0.3.0-rc.5 上验证，原适配版本为 0.3.0-rc.4。若已启用 DSH 语音输入并准备好本地 SenseVoice，可直接选择它转写。
+1. 在 DSH 桌面版打开 **插件 → 添加插件**，输入带完整提交号的 Git 地址：`github:RimuruTempeste/dsh-clinic-lab#<40 位提交号>`。提交号可从 [Releases](https://github.com/RimuruTempeste/dsh-clinic-lab/releases) 对应标签或 `git ls-remote https://github.com/RimuruTempeste/dsh-clinic-lab.git refs/heads/main` 取得。安装并启用后不要移动或删除插件目录。
+2. 启用后，DSH 左侧栏底部会出现 **门诊听记** 按钮，点击即可启动；再次点击会唤起已有窗口。也可以在标准会话输入 `/clinic` 并回车。当前已在 DSH 0.3.0-rc.5 上验证。若已启用 DSH 语音输入并准备好本地 SenseVoice，可直接选择它转写。
+3. 首次从 Git 源码安装后，独立窗口需要语音运行库和模型。在插件实际安装目录执行 `npm run setup`，或继续使用下方“完整试用包”方式；配置与数据保存在用户目录，切换安装方式不会清空已有设置。
+
+### 检查更新与升级
+
+- DSH 插件详情的“当前版本”从插件清单读取。需要自动更新时，安装来源应是 **固定到完整提交的 Git 地址**；旧版教程里的 `link:D:\…\ClinicLab` 是开发目录链接，DSH 会如实显示该目录里的版本，但不会用远端更新覆盖它。
+- 打开 **插件市场 → 已安装 → 更新检查**。dshmarket 会把本地 Git 提交、包版本与远端比较；发现已发布的新版本后，卡片显示版本号和“更新”按钮，点击即可替换插件。安装后若提示重启，请退出整个 DSH 进程再打开，而不是只关闭窗口。
+- 只有仓库更新了 `package.json` 版本号或正式发布时，市场才会把新提交作为版本更新提供；单纯修改 README 的提交只显示“有最新提交（未发版）”，不会自动安装。成功更新后，原生插件详情应显示新的 `v0.3.x`，来源仍是 `github:RimuruTempeste/dsh-clinic-lab#…`。
+- 开发时仍可在本地检出目录执行 `npm test` 并通过 DSH 添加该目录；这是 `link:` 方式，升级前应切换到 Git 来源。
 
 独立版和插件版共用文字整理服务设置。打开顶栏齿轮 **设置 → 文字整理服务**，默认预填 [DeepSeek 官方兼容接口](https://api-docs.deepseek.com/zh-cn/)和 `deepseek-flash`。填写 API Key 并保存即可使用，也可以添加和切换多个配置。通过 DSH 启动时还可绑定 DSH 当前问诊窗口对应的整理服务。
 
