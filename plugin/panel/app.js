@@ -1068,6 +1068,76 @@ async function summarize(keepCorrections = false) {
     }
   }
 }
+// 前后两段逐字对比：未改动部分两侧完全一致，配合等宽等内边距的两栏保证换行位置对齐。
+function diffSides(before, after) {
+  before = String(before ?? '')
+  after = String(after ?? '')
+  let start = 0,
+    end = 0
+  const limit = Math.min(before.length, after.length)
+  while (start < limit && before[start] === after[start]) start++
+  while (end < limit - start && before.at(-1 - end) === after.at(-1 - end)) end++
+  const bMid = before.slice(start, before.length - end)
+  const aMid = after.slice(start, after.length - end)
+  const left = [],
+    right = []
+  const push = (list, op, text) => {
+    if (!text) return
+    const last = list.at(-1)
+    if (last && last.op === op) last.text += text
+    else list.push({ op, text })
+  }
+  push(left, 'same', before.slice(0, start))
+  push(right, 'same', after.slice(0, start))
+  if (bMid && aMid && bMid.length * aMid.length <= 160000) {
+    const n = bMid.length,
+      m = aMid.length
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+    for (let i = n - 1; i >= 0; i--)
+      for (let j = m - 1; j >= 0; j--)
+        dp[i][j] = bMid[i] === aMid[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+    let i = 0,
+      j = 0
+    while (i < n || j < m) {
+      if (i < n && j < m && bMid[i] === aMid[j]) {
+        push(left, 'same', bMid[i])
+        push(right, 'same', aMid[j])
+        i++
+        j++
+      } else if (i < n && (j >= m || dp[i + 1][j] >= dp[i][j + 1])) {
+        push(left, 'del', bMid[i])
+        i++
+      } else {
+        push(right, 'ins', aMid[j])
+        j++
+      }
+    }
+  } else {
+    push(left, 'del', bMid)
+    push(right, 'ins', aMid)
+  }
+  if (end) {
+    push(left, 'same', before.slice(before.length - end))
+    push(right, 'same', after.slice(after.length - end))
+  }
+  return { left, right }
+}
+function comparePair(before, after, beforeLabel = '修改前', afterLabel = '现在') {
+  const { left, right } = diffSides(before, after)
+  const grid = make('div', undefined, 'compare-grid')
+  for (const [side, label, segs] of [
+    ['before', beforeLabel, left],
+    ['after', afterLabel, right],
+  ]) {
+    const col = make('div', undefined, 'compare-col ' + side)
+    const box = make('div', undefined, 'compare-box')
+    for (const seg of segs)
+      box.append(seg.op === 'same' ? document.createTextNode(seg.text) : make(seg.op, seg.text))
+    col.append(make('div', label, 'compare-label'), box)
+    grid.append(col)
+  }
+  return grid
+}
 function sourceNodes(sources) {
   const nodes = []
   for (const s of sources) {
@@ -1077,10 +1147,16 @@ function sourceNodes(sources) {
     const roleText = s.role === '未区分' ? '还没分清是谁' : s.role || '现场'
     const rawLabel = s.label ? String(s.label).replace(/发言者/g, '声音') : ''
     const label = rawLabel && rawLabel !== s.role ? roleText + '（原标记：' + rawLabel + '）' : roleText
-    nodes.push(make('blockquote', (index < 0 ? '' : '第 ' + (index + 1) + ' 句 · ') + label + '　' + s.quote))
-    if (turn && turn.original !== undefined && turn.original !== turn.text)
-      nodes.push(make('p', '编辑前　' + turn.original, 'sub'))
-    if (turn?.samples) nodes.push(button('回听这句 ' + clock(turn.start), () => play(turn), 'outline'))
+    const item = make('div', undefined, 'source-item')
+    const meta = make('div', undefined, 'source-meta')
+    meta.append(make('span', (index < 0 ? '' : '第 ' + (index + 1) + ' 句 · ') + label, 'source-meta-label'))
+    if (turn?.samples) meta.append(button('回听这句 ' + clock(turn.start), () => play(turn), 'outline'))
+    item.append(meta)
+    const after = turn?.text || s.quote || ''
+    if (turn && turn.original !== undefined && turn.original !== after)
+      item.append(comparePair(turn.original, after, '修改前', '现在'))
+    else item.append(make('blockquote', s.quote || after))
+    nodes.push(item)
   }
   return nodes
 }
@@ -1179,21 +1255,7 @@ function clearCorrections() {
   }
 }
 function pairedText(before, after) {
-  let start = 0,
-    end = 0
-  const limit = Math.min(before.length, after.length)
-  while (start < limit && before[start] === after[start]) start++
-  while (end < limit - start && before.at(-1 - end) === after.at(-1 - end)) end++
-  return [before, after].map((text, i) => {
-    const row = make('p')
-    row.append(
-      make('b', i ? '建议　' : '原文　'),
-      text.slice(0, start),
-      make(i ? 'ins' : 'del', text.slice(start, text.length - end) || '∅'),
-      text.slice(text.length - end),
-    )
-    return row
-  })
+  return comparePair(before, after, '原文', '建议')
 }
 async function runProofread() {
   await observe()
@@ -1233,7 +1295,7 @@ async function runProofread() {
       const card = make('div', undefined, 'review-item correction')
       const header = line(make('b', '第 ' + (idx + 1) + ' 句 · ' + t.role), make('i'))
       if (t.samples) header.append(button('回听 ' + clock(t.start), () => play(t), 'outline'))
-      card.append(header, ...pairedText(item.before, item.after))
+      card.append(header, pairedText(item.before, item.after))
       if (item.reason) card.append(make('p', item.reason, 'sub'))
       const finish = () => {
         card.remove()
@@ -1799,9 +1861,10 @@ function renderTurns() {
     div.append(meta, txt)
     if (t.correction) {
       const details = make('details', undefined, 'proof-history sub')
+      details.open = true
       details.append(
         make('summary', '已校对 · 查看修改前文字'),
-        make('p', t.correction.before),
+        comparePair(t.correction.before, t.text, '修改前', '现在'),
         button(
           '撤销校对',
           async () => {

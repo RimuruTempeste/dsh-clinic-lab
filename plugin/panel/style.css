@@ -623,6 +623,106 @@ details.evidence summary:hover {
 .evidence-body:empty {
   display: none;
 }
+/* 前后对照：左右等宽、同字号同内边距，未改动文字换行位置一致 */
+.compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  align-items: stretch;
+  white-space: normal;
+}
+.compare-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.compare-label {
+  margin: 0 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--sub);
+}
+.compare-box {
+  flex: 1;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid #dce9e5;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #1a3634;
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.compare-col.before .compare-label {
+  color: #92530d;
+}
+.compare-col.before .compare-box {
+  background: #fffaf5;
+  border-color: #eedbc8;
+}
+.compare-col.after .compare-label {
+  color: var(--green);
+}
+.compare-col.after .compare-box {
+  background: #f5fbf8;
+  border-color: #bfe3d7;
+}
+/* 高亮块不加横向内边距、不改字重，避免改变字宽导致两边错位 */
+.compare-box del,
+.compare-box ins {
+  padding: 0;
+  border-radius: 2px;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  text-decoration: none;
+}
+.compare-box del {
+  background: #ffdfd2;
+  color: #963512;
+  text-decoration: line-through;
+}
+.compare-box ins {
+  background: #c9f3e2;
+  color: #045c46;
+}
+.source-item + .source-item {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #dce8e4;
+}
+.source-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.source-meta-label {
+  min-width: 0;
+}
+.source-meta button {
+  flex: 0 0 auto;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.evidence-body .source-item > blockquote {
+  margin: 0;
+  padding: 6px 8px;
+  border-left: 3px solid #aacdc4;
+  border-radius: 0 6px 6px 0;
+  background: #ffffff;
+  color: #1a3634;
+  font-size: 12px;
+  line-height: 1.65;
+}
 .uncertain-bar {
   display: flex;
   align-items: center;
@@ -1122,27 +1222,20 @@ select {
   padding: 6px 8px;
   border-radius: 6px;
 }
-#corrections del,
-#corrections ins {
-  padding: 1px 2px;
-  border-radius: 3px;
-}
-#corrections del {
-  background: #fff0e6;
-  color: #974515;
-}
-#corrections ins {
-  background: #d8f5e9;
-  color: #065744;
-  text-decoration: none;
+#corrections .compare-grid {
+  margin: 6px 0;
 }
 .proof-history {
   margin-top: 6px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 .proof-history summary {
   cursor: pointer;
   color: var(--green);
+}
+.proof-history > .compare-grid {
+  margin: 8px 0;
 }
 #pending,
 #review {
